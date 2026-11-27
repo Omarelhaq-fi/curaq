@@ -32,7 +32,8 @@ function parseJsonMap(envVal: string | undefined): Record<string, string> {
     if (v && typeof v === "object") {
       const out: Record<string, string> = {};
       for (const [k, val] of Object.entries(v)) {
-        if (typeof val === "string" && val.length >= 16) out[k.toLowerCase()] = val;
+        if (typeof val === "string" && val.length >= 16)
+          out[k.toLowerCase()] = val;
       }
       return out;
     }
@@ -71,14 +72,19 @@ export function getBankKeyString(qbankId: string, bankCountry = ""): string {
     const envKey = process.env[`DRM_KEY_${c.toUpperCase()}`];
     if (envKey && envKey.length >= 16) countryKeys[c] = envKey;
   }
-  const cHit = bankCountry ? countryKeys[String(bankCountry).toLowerCase()] : undefined;
+  const cHit = bankCountry
+    ? countryKeys[String(bankCountry).toLowerCase()]
+    : undefined;
   if (cHit) return assertValidKeyLength(cHit, `country key [${bankCountry}]`);
 
   const master = process.env.DRM_MASTER || process.env.DRM_KEY || "";
   if (master && master.length >= 16) {
     // Deterministic 256-bit derivation: sha256 hex sliced to 32 chars =
     // 32 bytes UTF-8 = AES-256. Rotation = change DRM_MASTER monthly.
-    return createHash("sha256").update(`${master}:${String(qbankId).toLowerCase()}`).digest("hex").slice(0, 32);
+    return createHash("sha256")
+      .update(`${master}:${String(qbankId).toLowerCase()}`)
+      .digest("hex")
+      .slice(0, 32);
   }
   throw new Error(
     "No DRM key configured for bank. Set DRM_BANK_KEYS, DRM_COUNTRY_KEYS/DRM_KEY_<CC>, or DRM_MASTER.",
@@ -91,22 +97,36 @@ export function getBankKeyId(qbankId: string, bankCountry = ""): string {
   return `kb_${createHash("sha256").update(raw).digest("hex").slice(0, 12)}`;
 }
 
-async function importKeyRaw(keyStr: string, usage: "encrypt" | "decrypt"): Promise<CryptoKey> {
+async function importKeyRaw(
+  keyStr: string,
+  usage: "encrypt" | "decrypt",
+): Promise<CryptoKey> {
   const keyData = encoder.encode(keyStr);
-  return crypto.subtle.importKey("raw", keyData, { name: "AES-GCM" }, false, [usage]);
+  return crypto.subtle.importKey("raw", keyData, { name: "AES-GCM" }, false, [
+    usage,
+  ]);
 }
 
-export async function encryptForBank(text: string, qbankId: string, bankCountry = ""): Promise<string> {
+export async function encryptForBank(
+  text: string,
+  qbankId: string,
+  bankCountry = "",
+): Promise<string> {
   const keyStr = getBankKeyString(qbankId, bankCountry);
   const key = await importKeyRaw(keyStr, "encrypt");
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const data = encoder.encode(text);
-  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, data);
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    data,
+  );
   const combined = new Uint8Array(iv.length + encrypted.byteLength);
   combined.set(iv, 0);
   combined.set(new Uint8Array(encrypted), iv.length);
   let binary = "";
-  for (let i = 0; i < combined.byteLength; i++) binary += String.fromCharCode(combined[i]);
+  for (let i = 0; i < combined.byteLength; i++)
+    binary += String.fromCharCode(combined[i]);
   return btoa(binary);
 }
 
@@ -126,14 +146,18 @@ const ANSWER_KEYS = new Set([
 ]);
 
 /** Extract the answer slice of one question's data blob. */
-export function extractAnswer(data: any): Record<string, unknown> {
-  if (!data || typeof data !== "object") return {};
+export function extractAnswer(data: unknown): Record<string, unknown> {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+  const obj = data as Record<string, unknown>;
   const out: Record<string, unknown> = {};
   for (const k of ANSWER_KEYS) {
-    if (data[k] !== undefined) out[k] = data[k];
+    if (obj[k] !== undefined) out[k] = obj[k];
   }
   // Canonical aliases the client understands.
-  if (out.correctOptionIndex !== undefined && out.correctIndices === undefined) {
+  if (
+    out.correctOptionIndex !== undefined &&
+    out.correctIndices === undefined
+  ) {
     const n = Number(out.correctOptionIndex);
     if (Number.isFinite(n)) out.correctIndices = [n];
   }
@@ -141,39 +165,150 @@ export function extractAnswer(data: any): Record<string, unknown> {
 }
 
 /** Strip answer fields from one question's data blob (stems-only). */
-export function stripAnswer(data: any): any {
+export function stripAnswer(data: unknown): unknown {
   if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  const obj = data as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(data)) {
+  for (const [k, v] of Object.entries(obj)) {
     if (!ANSWER_KEYS.has(k)) out[k] = v;
   }
   // Non-sensitive input-type hint: the client needs to know QCM (checkbox)
   // vs QCS (radio) BEFORE answers arrive. A boolean reveals nothing about
   // which options are correct.
   if (out.multi === undefined) {
-    const ci = (data as any).correctIndices;
+    const ci = obj.correctIndices;
     if (Array.isArray(ci)) out.multi = ci.length > 1;
-    else if (typeof (data as any).correctOptionIndex === "number") out.multi = false;
+    else if (typeof obj.correctOptionIndex === "number") out.multi = false;
   }
   return out;
 }
 
 /** Split a full question list into stems (bulk) + answers (on-demand). */
-export function splitQuestionsForStatic(questions: any[]): { stems: any[]; answerCount: number } {
-  const stems = questions.map((q: any) => {
-    if (!q || typeof q !== "object") return q;
-    // Top-level concept payloads stay in R2 (0-read serving via the concept
-    // map) but never ship in bulk: 37k concepts would add tens of MB to
-    // every download + IDB. Answers are fetched per block instead.
-    const { studyConcepts, studyConcept, studyConceptLang, ...rest } = q as Record<string, unknown>;
-    if (q.data && typeof q.data === "object" && !Array.isArray(q.data)) {
-      return { ...rest, data: stripAnswer(q.data) };
-    }
-    return rest;
-  });
+export function splitQuestionsForStatic(questions: unknown[]): {
+  stems: Record<string, unknown>[];
+  answerCount: number;
+} {
+  const stems: Record<string, unknown>[] = [];
   let answerCount = 0;
-  for (const q of questions) {
-    if (q?.data && typeof q.data === "object" && extractAnswer(q.data).correctIndices !== undefined) answerCount++;
+  for (const item of questions) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const q = item as Record<string, unknown>;
+    const {
+      studyConcepts: _sc1,
+      studyConcept: _sc2,
+      studyConceptLang: _sc3,
+      ...rest
+    } = q;
+    void _sc1;
+    void _sc2;
+    void _sc3;
+    if (q.data && typeof q.data === "object" && !Array.isArray(q.data)) {
+      if (extractAnswer(q.data).correctIndices !== undefined) {
+        answerCount++;
+      }
+      stems.push({ ...rest, data: stripAnswer(q.data) });
+    } else {
+      stems.push(rest);
+    }
   }
   return { stems, answerCount };
+}
+
+export type QuestionIndexItem = {
+  id: string;
+  data: Record<string, unknown>;
+};
+
+export function buildQuestionIndex(questions: unknown[]): QuestionIndexItem[] {
+  const out: QuestionIndexItem[] = [];
+  for (const rawQ of questions || []) {
+    if (!rawQ || typeof rawQ !== "object" || Array.isArray(rawQ)) continue;
+    const q = rawQ as Record<string, unknown>;
+    if (!q.id) continue;
+    const d: Record<string, unknown> =
+      q.data && typeof q.data === "object" && !Array.isArray(q.data)
+        ? (q.data as Record<string, unknown>)
+        : {};
+    const itemData: Record<string, unknown> = {};
+    const copyStr = (k: string) => {
+      if (typeof d[k] === "string" && d[k]) itemData[k] = d[k];
+    };
+    copyStr("objective");
+    copyStr("subject");
+    copyStr("subcategory");
+    copyStr("organSystem");
+    copyStr("organ_system");
+    copyStr("clinicalSpecialty");
+    copyStr("subTopic");
+    copyStr("subtopic");
+    copyStr("sub_topic");
+    copyStr("chapter");
+    copyStr("part");
+    copyStr("topic");
+    if (Array.isArray(d.taxonomyPath) && d.taxonomyPath.length) {
+      itemData.taxonomyPath = d.taxonomyPath;
+    }
+    if (Array.isArray(d.tags) && d.tags.length) {
+      itemData.tags = d.tags;
+    }
+    if (d.retired) itemData.retired = true;
+    if (d.archived) itemData.archived = true;
+    if (typeof d.multi === "boolean") itemData.multi = d.multi;
+    out.push({ id: String(q.id), data: itemData });
+  }
+  return out;
+}
+
+export async function encryptWithEphemeralECDH(
+  plaintext: string,
+  clientPubJwkRaw: unknown,
+): Promise<{ encryptedPayload: string; serverPubJwk: JsonWebKey }> {
+  if (!clientPubJwkRaw || typeof clientPubJwkRaw !== "object") {
+    throw new Error("Missing client public key");
+  }
+  const jwk = clientPubJwkRaw as JsonWebKey;
+  if (jwk.kty !== "EC" || jwk.crv !== "P-256" || !jwk.x || !jwk.y) {
+    throw new Error("Invalid client ECDH public key");
+  }
+  const clientPubKey = await crypto.subtle.importKey(
+    "jwk",
+    { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y, ext: true },
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    [],
+  );
+  const serverKp = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveKey"],
+  );
+  const aesKey = await crypto.subtle.deriveKey(
+    { name: "ECDH", public: clientPubKey },
+    serverKp.privateKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"],
+  );
+  const serverPubJwk = await crypto.subtle.exportKey("jwk", serverKp.publicKey);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    aesKey,
+    encoder.encode(plaintext),
+  );
+  const combined = new Uint8Array(iv.length + encrypted.byteLength);
+  combined.set(iv, 0);
+  combined.set(new Uint8Array(encrypted), iv.length);
+  let binary = "";
+  for (let i = 0; i < combined.byteLength; i++)
+    binary += String.fromCharCode(combined[i]);
+  return {
+    encryptedPayload: btoa(binary),
+    serverPubJwk: {
+      kty: serverPubJwk.kty,
+      crv: serverPubJwk.crv,
+      x: serverPubJwk.x,
+      y: serverPubJwk.y,
+    },
+  };
 }

@@ -56,3 +56,19 @@ export function isPayablePlan(x: unknown): x is PayablePlan {
 export function isCurrency(x: unknown): x is Currency {
   return x === "USD" || x === "EGP";
 }
+
+/**
+ * Parse a bank's `priceLabel` (e.g. "150 EGP", "$20", "20 USD") into a major-unit
+ * amount + supported Kashier currency. Returns null if not payable online.
+ */
+export function parseQbankPrice(priceLabel: string | undefined | null): { amount: number; currency: Currency } | null {
+  const raw = String(priceLabel || "").trim();
+  if (!raw) return null;
+  const numMatch = raw.match(/(\d+(?:\.\d{1,2})?)/);
+  if (!numMatch) return null;
+  const amount = Number(numMatch[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  if (/\begp\b|ج\.م|جنيه/i.test(raw)) return { amount, currency: "EGP" };
+  if (/\$|\busd\b/i.test(raw)) return { amount, currency: "USD" };
+  return null;
+}

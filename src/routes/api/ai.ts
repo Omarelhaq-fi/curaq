@@ -12,6 +12,7 @@ import { buildTaskRequest } from "@/lib/prompt-registry.server";
 import { getCorsHeaders } from "@/lib/cors";
 import { getClientIp, rateLimit, rateLimitGlobal, rateLimitResponse } from "@/lib/rate-limit.server";
 import { isAdminEmail } from "@/lib/admin.server";
+import { enforceMaintenanceGate } from "@/lib/maintenance-gate.server";
 import { loadAuthSettings } from "@/lib/auth-settings.server";
 import { routeRequest, AiBusyError, logRecent } from "@/lib/ai-router.server";
 import { loadProvidersConfig, loadCustomChains } from "@/lib/ai-providers.server";
@@ -79,6 +80,9 @@ export const Route = createFileRoute("/api/ai")({
           console.warn("[ai] token verify failed:", (e as Error).message);
           return json({ error: "Unauthorized" }, 401, cors);
         }
+
+        const gateBlocked = await enforceMaintenanceGate(request, user, cors);
+        if (gateBlocked) return gateBlocked;
 
         const isAdmin = await isAdminEmail(user.email);
         const authPolicy = await loadAuthSettings();

@@ -7,6 +7,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { getServiceAccount, getGoogleAccessToken, verifyFirebaseIdToken, dbStats } from "@/lib/firebase.server";
 import { getCorsHeaders } from "@/lib/cors";
 import { getClientIp, rateLimit, rateLimitResponse } from "@/lib/rate-limit.server";
+import { enforceMaintenanceGate } from "@/lib/maintenance-gate.server";
 
 function json(body: unknown, status: number, cors: Record<string, string>) {
   const store = dbStats.getStore();
@@ -58,6 +59,9 @@ export const Route = createFileRoute("/api/activity")({
           const user = await verifyFirebaseIdToken(m[1]);
           const uid = String(user.sub || user.user_id || "");
           if (!uid) return json({ error: "Unauthorized" }, 401, cors);
+
+          const gateBlocked = await enforceMaintenanceGate(request, user, cors);
+          if (gateBlocked) return gateBlocked;
 
           const rl = rateLimit(`activity:${uid}:${getClientIp(request)}`, 60_000, 6);
           if (!rl.ok) return rateLimitResponse(rl.retryAfter, cors);

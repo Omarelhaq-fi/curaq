@@ -15,8 +15,8 @@ export const Route = createFileRoute("/api/public/peer-stats-threshold")({
   server: {
     handlers: {
       async GET({ request }) {
+        const cors = getCorsHeaders(request);
         try {
-          const cors = getCorsHeaders();
           const ip = getClientIp(request as unknown as Request);
           const rl = rateLimit(`peer-public:${ip}`, 60_000, 100);
           if (!rl.ok) return rateLimitResponse(rl.retryAfter, cors);
@@ -26,7 +26,7 @@ export const Route = createFileRoute("/api/public/peer-stats-threshold")({
           return json({ threshold: settings.threshold }, 200, cors);
         } catch (e) {
           console.error("[peer-public] error:", e);
-          return json({ threshold: 50 }, 200, cors);
+          return json({ threshold: 5 }, 200, cors);
         }
       },
     },

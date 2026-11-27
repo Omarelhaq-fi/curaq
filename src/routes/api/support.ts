@@ -10,6 +10,7 @@ import {
   getGoogleAccessToken,
 } from "@/lib/firebase.server";
 import { isAdminEmail } from "@/lib/admin.server";
+import { enforceMaintenanceGate } from "@/lib/maintenance-gate.server";
 import { getCorsHeaders } from "@/lib/cors";
 import { getClientIp, rateLimit, rateLimitGlobal, rateLimitResponse } from "@/lib/rate-limit.server";
 
@@ -256,6 +257,9 @@ export const Route = createFileRoute("/api/support")({
           return json({ error: "Unauthorized" }, 401, cors);
         }
 
+        const gateBlocked = await enforceMaintenanceGate(request, user, cors);
+        if (gateBlocked) return gateBlocked;
+
         const url = new URL(request.url);
         const action = url.searchParams.get("action") || "";
         const isAdmin = await isAdminEmail(user.email);
@@ -322,6 +326,9 @@ export const Route = createFileRoute("/api/support")({
         // they cannot verify their email / access their account. Abuse is
         // bounded by the IP + per-UID rate limits above and by input
         // sanitization; tickets grant no access to QBank content.
+
+        const gateBlocked = await enforceMaintenanceGate(request, user, cors);
+        if (gateBlocked) return gateBlocked;
 
         let body: {
           action?: string;

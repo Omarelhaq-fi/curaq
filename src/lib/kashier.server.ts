@@ -95,6 +95,7 @@ export type BuildCheckoutUrlInput = {
   shopperReference?: string;   // stable per-user for tokenization
   displayLang?: "en" | "ar";
   customerEmail?: string;
+  description?: string;
 };
 
 type KashierSessionResponse = {
@@ -154,7 +155,7 @@ export async function buildCheckoutUrl(input: BuildCheckoutUrlInput): Promise<st
     redirectMethod: "get",
     failureRedirect: false,
     brandColor: "#2f6df6",
-    description: `OmNote ${String(input.metaData?.plan || "subscription")}`,
+    description: input.description || `OmNote ${String(input.metaData?.plan || "subscription")}`,
     interactionSource: "ECOMMERCE",
     metaData: input.metaData || {},
   };

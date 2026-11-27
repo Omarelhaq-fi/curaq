@@ -316,7 +316,13 @@ export interface BankAccessResult {
   ok: boolean;
   status: 200 | 403 | 404;
   profile: UserProfile;
-  meta: { country: string; kind: string; accessTier?: "free" | "paid"; storage_provider?: string } | null;
+  meta: {
+    country: string;
+    kind: string;
+    accessTier?: "free" | "paid";
+    storage_provider?: string;
+    updatedAt?: number;
+  } | null;
   bundle: AccessBundle | null;
 }
 
@@ -346,8 +352,20 @@ export async function resolveBankAccessEdge(
     : await loadUserProfile(sa, token, uid);
 
   const hit = findCachedQbankMeta(qbankId);
-  let meta: { country: string; kind: string; accessTier?: "free" | "paid"; storage_provider?: string } | null = hit
-    ? { country: hit.country, kind: hit.kind, accessTier: hit.accessTier, storage_provider: hit.storage_provider }
+  let meta: {
+    country: string;
+    kind: string;
+    accessTier?: "free" | "paid";
+    storage_provider?: string;
+    updatedAt?: number;
+  } | null = hit
+    ? {
+        country: hit.country,
+        kind: hit.kind,
+        accessTier: hit.accessTier,
+        storage_provider: hit.storage_provider,
+        updatedAt: hit.updatedAt,
+      }
     : null;
 
   if ((!meta || meta.storage_provider === undefined) && /^[a-zA-Z0-9_-]+$/.test(qbankId)) {
@@ -364,11 +382,15 @@ export async function resolveBankAccessEdge(
         } catch {
           /* best-effort */
         }
+        const updStr =
+          bd.fields?.updatedAt?.integerValue ||
+          bd.fields?.updatedAt?.doubleValue;
         const fresh = {
           country: String(bd.fields?.country?.stringValue || "global"),
           kind: String(bd.fields?.kind?.stringValue || "main"),
           accessTier: bd.fields?.accessTier?.stringValue === "paid" ? "paid" as const : "free" as const,
           storage_provider: freshProvider || undefined,
+          updatedAt: updStr ? parseInt(String(updStr), 10) : 0,
         };
         meta = meta ? { ...meta, ...fresh, storage_provider: fresh.storage_provider } : fresh;
       }

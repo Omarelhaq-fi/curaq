@@ -1,7 +1,7 @@
 // Auth-gated Kashier endpoints: quote, create-session, cancel, status.
 
 import { createFileRoute } from "@tanstack/react-router";
-import { verifyFirebaseIdToken } from "@/lib/firebase.server";
+import { verifyFirebaseIdToken, getServiceAccount, getGoogleAccessToken } from "@/lib/firebase.server";
 import { getCorsHeaders } from "@/lib/cors";
 import { getClientIp, rateLimit, rateLimitGlobal, rateLimitResponse } from "@/lib/rate-limit.server";
 import {
@@ -10,6 +10,7 @@ import {
   isCurrency,
   isPayablePlan,
   listPrices,
+  parseQbankPrice,
   type Currency,
   type PayablePlan,
 } from "@/lib/pricing.server";
@@ -17,6 +18,7 @@ import { buildCheckoutUrl, getKashierConfig } from "@/lib/kashier.server";
 import { cancelAtPeriodEnd, getSubscription, shopperRefFor, savePendingOrder } from "@/lib/subscriptions.server";
 import { loadPaymentsSettings } from "@/lib/payments-settings.server";
 import { loadAuthSettings } from "@/lib/auth-settings.server";
+import { enforceMaintenanceGate } from "@/lib/maintenance-gate.server";
 
 function json(body: unknown, status: number, cors: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -39,10 +41,10 @@ function originFromRequest(request: Request): string {
   return `${url.protocol}//${url.host}`;
 }
 
-function newOrderId(uid: string, plan: PayablePlan): string {
+function newOrderId(uid: string, label: string): string {
   const rand = crypto.randomUUID().replace(/-/g, "").slice(0, 10);
   const shortUid = uid.slice(0, 8);
-  return `omn_${plan}_${shortUid}_${rand}`;
+  return `omn_${label}_${shortUid}_${rand}`;
 }
 
 export const Route = createFileRoute("/api/kashier")({
@@ -78,6 +80,8 @@ export const Route = createFileRoute("/api/kashier")({
           let user;
           try { user = await requireAuth(request); }
           catch { return json({ error: "Unauthorized" }, 401, cors); }
+          const gateBlocked = await enforceMaintenanceGate(request, user, cors);
+          if (gateBlocked) return gateBlocked;
           const sub = await getSubscription(user.sub);
           return json({ subscription: sub, configured: getKashierConfig().configured }, 200, cors);
         }
@@ -95,10 +99,13 @@ export const Route = createFileRoute("/api/kashier")({
         try { user = await requireAuth(request); }
         catch { return json({ error: "Unauthorized" }, 401, cors); }
 
+        const gateBlocked = await enforceMaintenanceGate(request, user, cors);
+        if (gateBlocked) return gateBlocked;
+
         const userLimit = await rateLimitGlobal(`kashier:uid:${user.sub}`, 60_000, 10);
         if (!userLimit.ok) return rateLimitResponse(userLimit.retryAfter, cors);
 
-        let body: { action?: string; plan?: string; currency?: string };
+        let body: { action?: string; plan?: string; currency?: string; qbankId?: string };
         try { body = await request.json() as typeof body; }
         catch { return json({ error: "Bad request" }, 400, cors); }
 
@@ -176,6 +183,91 @@ export const Route = createFileRoute("/api/kashier")({
             return json({ url, orderId, price }, 200, cors);
           } catch (e) {
             console.error("[kashier] create_session:", (e as Error).message);
+            return json({ error: "Could not start checkout" }, 500, cors);
+          }
+        }
+
+        if (body.action === "create_qbank_session") {
+          const authPolicy = await loadAuthSettings();
+          if (authPolicy.requireEmailVerification && user.email_verified === false) {
+            return json({
+              error: "Please verify your email address before purchasing. Check your inbox for the verification link (or resend it from your profile).",
+              reason: "email_not_verified",
+            }, 403, cors);
+          }
+          const settings = await loadPaymentsSettings();
+          if (!settings.enabled) {
+            return json({ error: settings.reason || "Payments are disabled.", reason: "disabled" }, 503, cors);
+          }
+          if (!cfg.configured) {
+            return json({
+              error: "Online card checkout is not configured yet. Please submit an order request or enter a license code.",
+              reason: "not_configured",
+            }, 503, cors);
+          }
+          const qbankId = String(body.qbankId || "").trim();
+          if (!qbankId || !/^[a-zA-Z0-9_-]+$/.test(qbankId)) {
+            return json({ error: "Invalid module ID" }, 400, cors);
+          }
+          const sa = getServiceAccount();
+          const token = await getGoogleAccessToken();
+          const bankRes = await fetch(
+            `https://firestore.googleapis.com/v1/projects/${sa.project_id}/databases/(default)/documents/qbanks/${qbankId}`,
+            { headers: { Authorization: `Bearer ${token}` } },
+          );
+          if (!bankRes.ok) {
+            return json({ error: "Module not found" }, 404, cors);
+          }
+          const bankDoc = await bankRes.json() as { fields?: Record<string, any> };
+          const qbankName = bankDoc.fields?.name?.stringValue || qbankId;
+          const priceLabel = bankDoc.fields?.priceLabel?.stringValue || "";
+          const parsed = parseQbankPrice(priceLabel);
+          if (!parsed) {
+            return json({ error: "This module does not have an online checkout price configured yet.", reason: "no_price" }, 400, cors);
+          }
+          if (!settings.allowedCurrencies[parsed.currency]) {
+            return json({ error: `Payments in ${parsed.currency} are currently unavailable.`, reason: "currency_disabled" }, 503, cors);
+          }
+
+          const orderId = newOrderId(user.sub, "qb");
+          const origin = originFromRequest(request);
+          try {
+            try {
+              await savePendingOrder(orderId, {
+                uid: user.sub,
+                kind: "qbank",
+                qbankId,
+                qbankName,
+                currency: parsed.currency,
+                amount: parsed.amount,
+                createdAt: Date.now(),
+              });
+            } catch (e) {
+              console.warn("[kashier] savePendingOrder (qbank) failed:", (e as Error).message);
+            }
+
+            const url = await buildCheckoutUrl({
+              orderId,
+              amount: parsed.amount,
+              currency: parsed.currency,
+              merchantRedirect: `${origin}/api/public/kashier/return?orderId=${encodeURIComponent(orderId)}`,
+              failureRedirect: `${origin}/api/public/kashier/return?orderId=${encodeURIComponent(orderId)}&failed=1`,
+              serverWebhook: `${origin}/api/public/kashier/webhook`,
+              enableRecurring: false,
+              shopperReference: shopperRefFor(user.sub),
+              customerEmail: user.email || "",
+              displayLang: parsed.currency === "EGP" ? "ar" : "en",
+              description: `CuraQ — ${qbankName}`,
+              metaData: {
+                kind: "qbank",
+                qbankId,
+                uid: user.sub,
+                email: user.email || "",
+              },
+            });
+            return json({ url, orderId, price: parsed }, 200, cors);
+          } catch (e) {
+            console.error("[kashier] create_qbank_session:", (e as Error).message);
             return json({ error: "Could not start checkout" }, 500, cors);
           }
         }

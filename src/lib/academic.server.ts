@@ -60,7 +60,10 @@ const DEFAULT_COUNTRIES: AcademicCountry[] = [
 let structureCache: { data: AcademicStructure; time: number } | null = null;
 
 function text(value: unknown, max = 120): string {
-  return String(value == null ? "" : value).trim().replace(/\s+/g, " ").slice(0, max);
+  return String(value == null ? "" : value)
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, max);
 }
 
 function slug(value: string): string {
@@ -109,7 +112,10 @@ export function defaultAcademicStructure(): AcademicStructure {
 }
 
 export function normalizeAcademicStructure(raw: unknown): AcademicStructure {
-  const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const input = (raw && typeof raw === "object" ? raw : {}) as Record<
+    string,
+    unknown
+  >;
   const countries: AcademicCountry[] = [];
   const countryIds = new Set<string>();
   for (const item of Array.isArray(input.countries) ? input.countries : []) {
@@ -118,10 +124,13 @@ export function normalizeAcademicStructure(raw: unknown): AcademicStructure {
     const name = text(r.name, 100);
     if (!name) continue;
     let id = text(r.id, 64);
-    if (!id || !/^[a-z0-9_-]+$/i.test(id)) id = uniqueId("country", name, countryIds);
+    if (!id || !/^[a-z0-9_-]+$/i.test(id))
+      id = uniqueId("country", name, countryIds);
     if (countryIds.has(id)) id = uniqueId("country", name, countryIds);
     countryIds.add(id);
-    const code = text(r.code, 8).toLowerCase().replace(/[^a-z]/g, "");
+    const code = text(r.code, 8)
+      .toLowerCase()
+      .replace(/[^a-z]/g, "");
     countries.push({
       id,
       name,
@@ -130,25 +139,31 @@ export function normalizeAcademicStructure(raw: unknown): AcademicStructure {
     });
     if (countries.length >= 200) break;
   }
-  if (!countries.length) countries.push(...defaultAcademicStructure().countries);
+  if (!countries.length)
+    countries.push(...defaultAcademicStructure().countries);
 
   const majors: AcademicMajor[] = [];
   const majorIds = new Set<string>();
   for (const item of Array.isArray(input.majors) ? input.majors : []) {
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
+    // Only admin-added majors are allowed; purge any legacy user-submitted majors.
+    if (r.source === "user") continue;
     const countryId = text(r.countryId, 64);
     const name = text(r.name, 120);
     if (!countryIds.has(countryId) || !name) continue;
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(name)) continue;
     let id = text(r.id, 64);
-    if (!id || !/^[a-z0-9_-]+$/i.test(id)) id = uniqueId("major", `${countryId}-${name}`, majorIds);
-    if (majorIds.has(id)) id = uniqueId("major", `${countryId}-${name}`, majorIds);
+    if (!id || !/^[a-z0-9_-]+$/i.test(id))
+      id = uniqueId("major", `${countryId}-${name}`, majorIds);
+    if (majorIds.has(id))
+      id = uniqueId("major", `${countryId}-${name}`, majorIds);
     majorIds.add(id);
     majors.push({
       id,
       countryId,
       name,
-      source: r.source === "user" ? "user" : "admin",
+      source: "admin",
     });
     if (majors.length >= 2000) break;
   }
@@ -162,17 +177,23 @@ export function normalizeAcademicStructure(raw: unknown): AcademicStructure {
     const major = majors.find((m) => m.id === majorId);
     const name = text(r.name, 160);
     if (!major || !name) continue;
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(name)) continue;
+    const qIds = bankIds(r.qbankIds);
+    const pIds = bankIds(r.prepIds);
+    if (r.source === "user" && !qIds.length && !pIds.length) continue;
     let id = text(r.id, 64);
-    if (!id || !/^[a-z0-9_-]+$/i.test(id)) id = uniqueId("college", `${majorId}-${name}`, collegeIds);
-    if (collegeIds.has(id)) id = uniqueId("college", `${majorId}-${name}`, collegeIds);
+    if (!id || !/^[a-z0-9_-]+$/i.test(id))
+      id = uniqueId("college", `${majorId}-${name}`, collegeIds);
+    if (collegeIds.has(id))
+      id = uniqueId("college", `${majorId}-${name}`, collegeIds);
     collegeIds.add(id);
     colleges.push({
       id,
       countryId: major.countryId,
       majorId,
       name,
-      qbankIds: bankIds(r.qbankIds),
-      prepIds: bankIds(r.prepIds),
+      qbankIds: qIds,
+      prepIds: pIds,
       source: r.source === "user" ? "user" : "admin",
     });
     if (colleges.length >= 5000) break;
@@ -184,8 +205,16 @@ export function normalizeAcademicStructure(raw: unknown): AcademicStructure {
 
 export function publicAcademicStructure(structure: AcademicStructure) {
   return {
-    countries: structure.countries.map((c) => ({ id: c.id, name: c.name, code: c.code })),
-    majors: structure.majors.map((m) => ({ id: m.id, countryId: m.countryId, name: m.name })),
+    countries: structure.countries.map((c) => ({
+      id: c.id,
+      name: c.name,
+      code: c.code,
+    })),
+    majors: structure.majors.map((m) => ({
+      id: m.id,
+      countryId: m.countryId,
+      name: m.name,
+    })),
     colleges: structure.colleges.map((c) => ({
       id: c.id,
       countryId: c.countryId,
@@ -205,17 +234,24 @@ export async function loadAcademicStructure(
   token: string,
   force = false,
 ): Promise<AcademicStructure> {
-  if (!force && structureCache && Date.now() - structureCache.time < CACHE_TTL_MS) {
+  if (
+    !force &&
+    structureCache &&
+    Date.now() - structureCache.time < CACHE_TTL_MS
+  ) {
     return structureCache.data;
   }
   const url = `https://firestore.googleapis.com/v1/projects/${sa.project_id}/databases/(default)/documents/${ACADEMIC_DOC}`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
   if (res.status === 404) {
     const data = defaultAcademicStructure();
     structureCache = { data, time: Date.now() };
     return data;
   }
-  if (!res.ok) throw new Error(`Failed to load academic structure: ${res.status}`);
+  if (!res.ok)
+    throw new Error(`Failed to load academic structure: ${res.status}`);
   const doc = await res.json();
   let parsed: unknown = null;
   try {
@@ -224,6 +260,34 @@ export async function loadAcademicStructure(
     parsed = null;
   }
   const data = normalizeAcademicStructure(parsed);
+  const rawMajors =
+    parsed &&
+    typeof parsed === "object" &&
+    Array.isArray((parsed as Record<string, unknown>).majors)
+      ? ((parsed as Record<string, unknown>).majors as Array<
+          Record<string, unknown>
+        >)
+      : [];
+  const rawColleges =
+    parsed &&
+    typeof parsed === "object" &&
+    Array.isArray((parsed as Record<string, unknown>).colleges)
+      ? ((parsed as Record<string, unknown>).colleges as Array<
+          Record<string, unknown>
+        >)
+      : [];
+  const hadUserEntries =
+    rawMajors.some(
+      (m) =>
+        m &&
+        typeof m === "object" &&
+        (m.source === "user" ||
+          /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text(m.name, 120))),
+    ) || rawColleges.length !== data.colleges.length;
+  if (hadUserEntries) {
+    // Persist cleanup so removed user-added entries are purged from Firestore permanently.
+    saveAcademicStructure(sa, token, data).catch(() => {});
+  }
   structureCache = { data, time: Date.now() };
   return data;
 }
@@ -238,7 +302,10 @@ export async function saveAcademicStructure(
   const url = `https://firestore.googleapis.com/v1/projects/${sa.project_id}/databases/(default)/documents/${ACADEMIC_DOC}?updateMask.fieldPaths=data&updateMask.fieldPaths=updatedAt`;
   const res = await fetch(url, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify({
       fields: {
         data: { stringValue: JSON.stringify(structure) },
@@ -246,7 +313,8 @@ export async function saveAcademicStructure(
       },
     }),
   });
-  if (!res.ok) throw new Error(`Failed to save academic structure: ${res.status}`);
+  if (!res.ok)
+    throw new Error(`Failed to save academic structure: ${res.status}`);
   structureCache = { data: structure, time: Date.now() };
   return structure;
 }
@@ -272,16 +340,19 @@ export function resolveAcademicSelection(
 ): AcademicSelection {
   const wantedCountry = text(input.countryId, 64).toLowerCase();
   let country = structure.countries.find(
-    (c) => c.id.toLowerCase() === wantedCountry || (c.code && c.code === wantedCountry),
+    (c) =>
+      c.id.toLowerCase() === wantedCountry ||
+      (c.code && c.code === wantedCountry),
   );
   if (!country) throw new Error("Please select a valid country.");
-  let changed = false;
+  const changed = false;
 
   let college: AcademicCollege | undefined;
   const collegeId = text(input.collegeId, 64);
   if (collegeId) {
     college = structure.colleges.find((c) => c.id === collegeId);
-    if (!college) throw new Error("Selected college was not found. Please choose again.");
+    if (!college)
+      throw new Error("Selected college was not found. Please choose again.");
     const cm = structure.majors.find((m) => m.id === college!.majorId);
     if (!cm) throw new Error("The selected college has no valid major.");
     const ownCountry = structure.countries.find((c) => c.id === cm.countryId);
@@ -305,46 +376,33 @@ export function resolveAcademicSelection(
   } else {
     const majorId = text(input.majorId, 64);
     if (majorId) {
-      major = structure.majors.find((m) => m.id === majorId && m.countryId === country.id);
-      if (!major) throw new Error("Selected major was not found in that country.");
+      major = structure.majors.find(
+        (m) => m.id === majorId && m.countryId === country.id,
+      );
+      if (!major)
+        throw new Error("Selected major was not found in that country.");
     } else {
       const majorName = text(input.majorName, 120);
-      if (majorName.length < 2) throw new Error("Please select or add your major.");
-      major = structure.majors.find((m) => m.countryId === country.id && sameName(m.name, majorName));
-      if (!major) {
-        const used = new Set(structure.majors.map((m) => m.id));
-        major = {
-          id: uniqueId("major", `${country.id}-${majorName}`, used),
-          countryId: country.id,
-          name: majorName,
-          source: "user",
-        };
-        structure.majors.push(major);
-        changed = true;
-      }
+      if (majorName.length < 2)
+        throw new Error("Please select an available major.");
+      major = structure.majors.find(
+        (m) => m.countryId === country.id && sameName(m.name, majorName),
+      );
+      if (!major)
+        throw new Error("Please select an available major from the list.");
     }
   }
-  if (!major) throw new Error("Please select or add your major.");
+  if (!major) throw new Error("Please select an available major.");
 
   if (!college) {
     const collegeName = text(input.collegeName, 160);
-    if (collegeName.length < 2) throw new Error("Please select or add your college.");
+    if (collegeName.length < 2)
+      throw new Error("Please select an available college.");
     college = structure.colleges.find(
       (c) => c.majorId === major!.id && sameName(c.name, collegeName),
     );
     if (!college) {
-      const used = new Set(structure.colleges.map((c) => c.id));
-      college = {
-        id: uniqueId("college", `${major.id}-${collegeName}`, used),
-        countryId: country.id,
-        majorId: major.id,
-        name: collegeName,
-        qbankIds: [],
-        prepIds: [],
-        source: "user",
-      };
-      structure.colleges.push(college);
-      changed = true;
+      throw new Error("Please select an available college from the list.");
     }
   }
 

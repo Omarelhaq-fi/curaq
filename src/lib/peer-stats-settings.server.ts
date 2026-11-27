@@ -5,7 +5,7 @@ export interface PeerStatsSettings {
   threshold: number;
 }
 
-const DEFAULT: PeerStatsSettings = { threshold: 50 };
+const DEFAULT: PeerStatsSettings = { threshold: 5 };
 
 // Firestore REST API returns integerValue as a string
 interface FirestoreField {

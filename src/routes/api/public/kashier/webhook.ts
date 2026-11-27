@@ -4,7 +4,7 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import { verifyKashierWebhook } from "@/lib/kashier.server";
-import { activateSubscription, markPastDue, getSubscription } from "@/lib/subscriptions.server";
+import { activateSubscription, grantQbankAccess, markPastDue, getSubscription } from "@/lib/subscriptions.server";
 import { isPayablePlan, isCurrency, type PayablePlan, type Currency } from "@/lib/pricing.server";
 
 export const Route = createFileRoute("/api/public/kashier/webhook")({
@@ -25,7 +25,30 @@ export const Route = createFileRoute("/api/public/kashier/webhook")({
           (data.metadata as Record<string, unknown> | undefined) ||
           {};
         const uid = typeof meta.uid === "string" ? meta.uid : "";
+        const kind = meta.kind === "qbank" ? "qbank" : "subscription";
+        const qbankId = typeof meta.qbankId === "string" ? meta.qbankId : "";
         const planRaw = typeof meta.plan === "string" ? meta.plan : "";
+        const isSuccess =
+          event.includes("success") || event === "paid" || event === "captured" ||
+          String(data.status || "").toUpperCase() === "SUCCESS";
+        const isFailure =
+          event.includes("fail") || event.includes("declin") ||
+          String(data.status || "").toUpperCase() === "FAILED";
+
+        if (kind === "qbank") {
+          if (!uid || !qbankId) {
+            console.warn("[kashier:webhook] missing uid/qbankId in metaData; ignoring");
+            return new Response("ok");
+          }
+          try {
+            if (isSuccess) await grantQbankAccess(uid, qbankId);
+          } catch (e) {
+            console.error("[kashier:webhook] qbank grant error:", (e as Error).message);
+            return new Response("Server error", { status: 500 });
+          }
+          return new Response("ok");
+        }
+
         if (!uid || !isPayablePlan(planRaw)) {
           console.warn("[kashier:webhook] missing uid/plan in metaData; ignoring");
           return new Response("ok"); // don't retry
@@ -42,13 +65,6 @@ export const Route = createFileRoute("/api/public/kashier/webhook")({
             ? String((data.card as Record<string, unknown>).token)
             : null;
         const shopperReference = typeof data.shopperReference === "string" ? data.shopperReference : null;
-
-        const isSuccess =
-          event.includes("success") || event === "paid" || event === "captured" ||
-          String(data.status || "").toUpperCase() === "SUCCESS";
-        const isFailure =
-          event.includes("fail") || event.includes("declin") ||
-          String(data.status || "").toUpperCase() === "FAILED";
 
         try {
           if (isSuccess) {

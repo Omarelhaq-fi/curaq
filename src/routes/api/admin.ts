@@ -27,6 +27,14 @@ import { getClientIp, rateLimit, rateLimitResponse } from "@/lib/rate-limit.serv
 import { loadPaymentsSettings, savePaymentsSettings, type PaymentsSettings } from "@/lib/payments-settings.server";
 import { loadAuthSettings, saveAuthSettings, type AuthSettings } from "@/lib/auth-settings.server";
 import { loadPeerStatsSettings, savePeerStatsSettings, type PeerStatsSettings } from "@/lib/peer-stats-settings.server";
+import {
+  loadMaintenanceGateSettings,
+  saveMaintenanceGateSettings,
+  createWorkerCode,
+  listWorkerCodes,
+  revokeWorkerCode,
+  deleteWorkerCode,
+} from "@/lib/maintenance-gate.server";
 import { invalidateQbankListCache, invalidateUserProfile } from "@/lib/qbank-cache.server";
 import {
   invalidateAcademicStructureCache,
@@ -35,6 +43,11 @@ import {
   saveAcademicStructure,
 } from "@/lib/academic.server";
 import { invalidateAccessBundle, invalidateAllAccessBundles } from "@/lib/qbank-access.server";
+import {
+  invalidateBankQuestionsCache,
+  publishBankIndexFromQuestions,
+  patchBankIndexAdmin,
+} from "@/lib/qbank-questions.server";
 import { normalizeBankType, isModuleBankType, taxonomyMinDepth, type BankType } from "@/lib/qbank-types";
 
 
@@ -44,6 +57,12 @@ import { normalizeBankType, isModuleBankType, taxonomyMinDepth, type BankType } 
 // `qbanks/abc` or `qbanks/abc/questions/q1`.
 function touchQbankListCache(path: string): void {
   if (path === "qbanks" || path.startsWith("qbanks/")) {
+    const parts = path.split("/");
+    if (parts.length >= 2 && parts[1]) {
+      invalidateBankQuestionsCache(parts[1]);
+    } else {
+      invalidateBankQuestionsCache();
+    }
     invalidateQbankListCache();
     invalidateAllAccessBundles();
   }
@@ -441,6 +460,8 @@ type Body = {
     | "get_api_keys" | "set_api_keys" | "set_maintenance"
     | "get_payments_settings" | "set_payments_settings"
     | "get_auth_settings" | "set_auth_settings"
+    | "get_maintenance_gate" | "set_maintenance_gate"
+    | "create_worker_code" | "revoke_worker_code" | "delete_worker_code"
     | "get_peer_stats_settings" | "set_peer_stats_settings"
     | "stats_overview" | "stats_user_detail"
     | "get_ai_providers" | "set_ai_providers" | "test_ai_key"
@@ -455,6 +476,7 @@ type Body = {
     | "list_exam_prep" | "save_exam_prep" | "delete_exam_prep"
     | "get_academic_structure" | "save_academic_structure"
     | "upload_image"
+    | "upload_cover_webp"
     | "ai_generate_block"
     | "list_access_requests" | "resolve_access_request"
     | "generate_license" | "list_licenses" | "revoke_license" | "remove_license_access"
@@ -475,6 +497,11 @@ type Body = {
   on?: boolean;
   payments?: Partial<PaymentsSettings>;
   authSettings?: Partial<AuthSettings>;
+  enabled?: boolean;
+  message?: string;
+  label?: string;
+  expiresDays?: number;
+  code?: string;
   providersConfig?: Partial<ProvidersConfig>;
   provider?: ProviderId;
   keyIndex?: number;
@@ -1027,6 +1054,13 @@ export const Route = createFileRoute("/api/admin")({
           if (action === "get_auth_settings") {
             return json({ settings: await loadAuthSettings() }, 200, cors);
           }
+          if (action === "get_maintenance_gate") {
+            const [gate, codes] = await Promise.all([
+              loadMaintenanceGateSettings(true),
+              listWorkerCodes(),
+            ]);
+            return json({ gate, codes }, 200, cors);
+          }
           if (action === "get_peer_stats_settings") {
             return json({ settings: await loadPeerStatsSettings() }, 200, cors);
           }
@@ -1347,6 +1381,48 @@ export const Route = createFileRoute("/api/admin")({
             return json({ ok: true, settings }, 200, cors);
           }
 
+          if (body.action === "get_maintenance_gate") {
+            const [gate, codes] = await Promise.all([
+              loadMaintenanceGateSettings(true),
+              listWorkerCodes(),
+            ]);
+            return json({ gate, codes }, 200, cors);
+          }
+          if (body.action === "set_maintenance_gate") {
+            const patch: { enabled?: boolean; message?: string } = {};
+            if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
+            if (typeof body.message === "string") patch.message = body.message;
+            if (patch.enabled === undefined && patch.message === undefined) {
+              return json({ error: "Bad request" }, 400, cors);
+            }
+            const gate = await saveMaintenanceGateSettings(
+              patch,
+              String(actor.email || actor.sub || "admin"),
+            );
+            return json({ ok: true, gate }, 200, cors);
+          }
+          if (body.action === "create_worker_code") {
+            const record = await createWorkerCode({
+              label: typeof body.label === "string" ? body.label : "",
+              expiresDays: typeof body.expiresDays === "number" ? body.expiresDays : 0,
+              createdBy: String(actor.email || actor.sub || "admin"),
+            });
+            return json({ ok: true, code: record }, 200, cors);
+          }
+          if (body.action === "revoke_worker_code") {
+            const ok = await revokeWorkerCode(
+              String(body.code || ""),
+              String(actor.email || actor.sub || "admin"),
+            );
+            if (!ok) return json({ error: "Worker code not found" }, 404, cors);
+            return json({ ok: true }, 200, cors);
+          }
+          if (body.action === "delete_worker_code") {
+            const ok = await deleteWorkerCode(String(body.code || ""));
+            if (!ok) return json({ error: "Invalid worker code" }, 400, cors);
+            return json({ ok: true }, 200, cors);
+          }
+
           if (body.action === "get_peer_stats_settings") {
             return json({ settings: await loadPeerStatsSettings() }, 200, cors);
           }
@@ -1605,6 +1681,40 @@ export const Route = createFileRoute("/api/admin")({
           }
           // ---------- END EXAM PREP ----------
 
+          // Upload a client-converted WebP cover image directly to R2 so
+          // module cards load fast from our own immutable cache endpoint.
+          if (body.action === "upload_cover_webp") {
+            const b64: string = typeof body.imageBase64 === "string" ? body.imageBase64 : "";
+            const prefix = "data:image/webp;base64,";
+            if (!b64.startsWith(prefix)) return json({ error: "Expected WebP data URL" }, 400, cors);
+            const rawB64 = b64.slice(prefix.length);
+            if (!rawB64 || rawB64.length > 3 * 1024 * 1024) return json({ error: "Cover image too large" }, 413, cors);
+            if (!process.env.R2_ENDPOINT || !process.env.R2_ACCESS_KEY_ID || !process.env.R2_SECRET_ACCESS_KEY) {
+              return json({ error: "R2 storage not configured on server" }, 503, cors);
+            }
+            const bytes = Buffer.from(rawB64, "base64");
+            const id = crypto.randomUUID().replace(/-/g, "");
+            const s3Client = new S3Client({
+              region: "auto",
+              endpoint: process.env.R2_ENDPOINT,
+              forcePathStyle: true,
+              credentials: {
+                accessKeyId: process.env.R2_ACCESS_KEY_ID,
+                secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+              },
+            });
+            await s3Client.send(
+              new PutObjectCommand({
+                Bucket: process.env.R2_BUCKET_NAME || "curaq",
+                Key: `qbank-covers/${id}.webp`,
+                Body: bytes,
+                ContentType: "image/webp",
+                CacheControl: "public, max-age=31536000, immutable",
+              }),
+            );
+            return json({ url: `/api/public/cover?id=${id}` }, 200, cors);
+          }
+
           if (body.action === "publish_qbank_chunks") {
             const { qbankId } = body;
             if (!qbankId) return json({ error: "Missing qbankId" }, 400, cors);
@@ -1684,6 +1794,7 @@ export const Route = createFileRoute("/api/admin")({
             }));
 
             // 4. Update qbank metadata
+            const nowPublish = Date.now();
             const metaUrl = `https://firestore.googleapis.com/v1/projects/${sa.project_id}/databases/(default)/documents/qbanks/${qbankId}?updateMask.fieldPaths=chunkCount&updateMask.fieldPaths=updatedAt&updateMask.fieldPaths=storage_provider`;
             await fetch(metaUrl, {
               method: "PATCH",
@@ -1691,12 +1802,15 @@ export const Route = createFileRoute("/api/admin")({
               body: JSON.stringify({
                 fields: {
                   chunkCount: { integerValue: "1" },
-                  updatedAt: { integerValue: String(Date.now()) },
+                  updatedAt: { integerValue: String(nowPublish) },
                   storage_provider: { stringValue: "r2" }
                 }
               })
             });
 
+            await publishBankIndexFromQuestions(sa, token, qbankId, questions, nowPublish);
+            invalidateBankQuestionsCache(qbankId);
+            invalidateQbankListCache();
             rebuildQbankIndex().catch(e => console.error("[index] publish_qbank rebuild failed:", e.message));
             return json({ ok: true, chunksGenerated: 1, totalQuestions: questions.length }, 200, cors);
           }
@@ -2593,8 +2707,14 @@ Text to process:\n${body.rawText}`
           if (body.action === "delete_qbank_question") {
             if (!body.qbankId || !body.questionId) return json({ error: "Missing ids" }, 400, cors);
             qindexRemove(body.qbankId!, body.questionId!);
+            const nowDel = Date.now();
             await fsDeleteDoc(`qbanks/${body.qbankId}/questions/${body.questionId}`);
-            await fsSetMerge(`qbanks/${body.qbankId}`, toFields({ updatedAt: Date.now() }));
+            await fsSetMerge(`qbanks/${body.qbankId}`, toFields({ updatedAt: nowDel }));
+            try {
+              const saDel = getServiceAccount();
+              const tokDel = await getGoogleAccessToken();
+              await patchBankIndexAdmin(saDel, tokDel, body.qbankId!, nowDel, { removeIds: [body.questionId!] });
+            } catch {}
             return json({ ok: true }, 200, cors);
           }
 

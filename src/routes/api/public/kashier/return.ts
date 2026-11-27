@@ -12,6 +12,7 @@ import {
   getPendingOrder,
   getSubscription,
   activateSubscription,
+  grantQbankAccess,
   isPendingOrderFresh,
   markPendingStatus,
 } from "@/lib/subscriptions.server";
@@ -47,6 +48,7 @@ async function handle(request: Request): Promise<Response> {
 
   let flag = explicitlyFailed ? "checkout_failed=1" : "upgraded=1";
   let activatedPlan: string | null = null;
+  let boughtQbankId: string | null = null;
 
   if (!explicitlyFailed && explicitlySuccess && orderId) {
     try {
@@ -69,7 +71,11 @@ async function handle(request: Request): Promise<Response> {
       }
       if (pending.status === "activated") {
         // Already handled (webhook or a previous return hit) — just show success.
-        activatedPlan = pending.plan;
+        if (pending.kind === "qbank" && pending.qbankId) {
+          boughtQbankId = pending.qbankId;
+        } else {
+          activatedPlan = pending.plan || null;
+        }
       } else {
         // 3. Best-effort server-side status confirmation.
         const statusCheck = await getKashierOrderStatus(orderId);
@@ -89,23 +95,28 @@ async function handle(request: Request): Promise<Response> {
           );
         }
 
-        activatedPlan = pending.plan;
-        const existing = await getSubscription(pending.uid);
-        const alreadyActivated =
-          existing &&
-          existing.kashierOrderId === orderId &&
-          existing.status === "active";
-        if (!alreadyActivated) {
-          await activateSubscription({
-            uid: pending.uid,
-            plan: pending.plan,
-            currency: pending.currency,
-            amount: pending.amount,
-            kashierOrderId: orderId,
-            kashierReference: kashierRef,
-            cardToken,
-            shopperReference: `omnote_${pending.uid}`,
-          });
+        if (pending.kind === "qbank" && pending.qbankId) {
+          boughtQbankId = pending.qbankId;
+          await grantQbankAccess(pending.uid, pending.qbankId);
+        } else if (pending.plan) {
+          activatedPlan = pending.plan;
+          const existing = await getSubscription(pending.uid);
+          const alreadyActivated =
+            existing &&
+            existing.kashierOrderId === orderId &&
+            existing.status === "active";
+          if (!alreadyActivated) {
+            await activateSubscription({
+              uid: pending.uid,
+              plan: pending.plan,
+              currency: pending.currency,
+              amount: pending.amount,
+              kashierOrderId: orderId,
+              kashierReference: kashierRef,
+              cardToken,
+              shopperReference: `omnote_${pending.uid}`,
+            });
+          }
         }
         // Mark pending record as activated so replay attempts are noticed.
         try { await markPendingStatus(orderId, "activated"); }
@@ -115,6 +126,10 @@ async function handle(request: Request): Promise<Response> {
       console.error("[kashier:return] activation error:", (e as Error).message);
       flag = "checkout_pending=1";
     }
+  }
+
+  if (!explicitlyFailed && explicitlySuccess && boughtQbankId) {
+    return redirect(`${origin}/app/index.html#qbank_bought=${encodeURIComponent(boughtQbankId)}`);
   }
 
   if (!explicitlyFailed && explicitlySuccess && activatedPlan) {

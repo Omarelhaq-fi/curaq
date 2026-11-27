@@ -15,6 +15,7 @@ import { verifyFirebaseIdToken } from "@/lib/firebase.server";
 import { getCorsHeaders } from "@/lib/cors";
 import { getClientIp, rateLimit, rateLimitGlobal, rateLimitResponse } from "@/lib/rate-limit.server";
 import { generateMedicalImage, getStoredImage } from "@/lib/ai-image.server";
+import { enforceMaintenanceGate } from "@/lib/maintenance-gate.server";
 
 function json(body: unknown, status: number, cors: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -73,6 +74,9 @@ export const Route = createFileRoute("/api/ai-image")({
           console.warn("[ai-image] token verify failed:", (e as Error).message);
           return json({ error: "Unauthorized" }, 401, cors);
         }
+
+        const gateBlocked = await enforceMaintenanceGate(request, user, cors);
+        if (gateBlocked) return gateBlocked;
 
         const userLimit = await rateLimitGlobal(`aiimg:uid:${user.sub}`, 60_000, 60);
         if (!userLimit.ok) return rateLimitResponse(userLimit.retryAfter, cors);

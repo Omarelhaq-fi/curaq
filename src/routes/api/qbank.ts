@@ -4,8 +4,6 @@ import { getCorsHeaders } from "@/lib/cors";
 import { routeRequest } from "@/lib/ai-router.server";
 import { getClientIp, rateLimit, rateLimitGlobal, rateLimitResponse } from "@/lib/rate-limit.server";
 import { ensureQIndex, qindexLookup, normRef } from "@/lib/qindex.server";
-import { gunzipSync } from "node:zlib";
-import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 
 import { dbStats } from "@/lib/firebase.server";
 import {
@@ -25,9 +23,11 @@ import {
   resolveAcademicSelection,
   saveAcademicStructure,
 } from "@/lib/academic.server";
-import { encryptForBank, splitQuestionsForStatic } from "@/lib/qbank-drm.server";
+import { encryptWithEphemeralECDH } from "@/lib/qbank-drm.server";
+import { loadBankIndexOnly, loadTestBatchStems } from "@/lib/qbank-questions.server";
 import { loadAuthSettings } from "@/lib/auth-settings.server";
 import { isAdminEmail } from "@/lib/admin.server";
+import { enforceMaintenanceGate } from "@/lib/maintenance-gate.server";
 
 // Exam-prep list: static-ish admin content. 5-min shared cache avoids a full
 // collection scan (N reads) on every call.
@@ -54,8 +54,41 @@ function setCachedStudyConcept(key: string, data: { studyConcept: string | null;
   }
   studyConceptCache.set(key, { data, exp: Date.now() + STUDY_CONCEPT_TTL_MS });
 }
-// NOTE: no global DRM key. Bulk payloads use encryptForBank() (per-bank key,
-// env-only). See src/lib/qbank-drm.server.ts + POST /api/qbank_key.
+// No global or static DRM key: question test batches (max 40) and answer
+// slices are encrypted with ephemeral per-request ECDH P-256 -> AES-256-GCM keys.
+const MAX_TEST_BATCH = 40;
+
+async function loadUserProgressMap(
+  projectId: string,
+  token: string,
+  uid: string,
+  qbankId: string,
+): Promise<Record<string, unknown>> {
+  const progressMap: Record<string, unknown> = {};
+  const pRes = await fetch(
+    `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users_index/${uid}/qbank_progress_blobs/${qbankId}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (pRes.ok) {
+    try {
+      const doc = await pRes.json();
+      const fields = doc.fields?.progress?.mapValue?.fields || {};
+      for (const [qId, val] of Object.entries(fields)) {
+        const data = ((val as Record<string, unknown>)?.mapValue as Record<string, unknown> | undefined)?.fields as Record<string, Record<string, unknown>> | undefined || {};
+        progressMap[qId] = {
+          correct: data.correct?.booleanValue,
+          timeTakenMs: parseInt(String(data.timeTakenMs?.integerValue || "0"), 10),
+          marked: data.marked?.booleanValue || false,
+          note: data.note?.stringValue || "",
+          omitted: data.omitted?.booleanValue || false,
+        };
+      }
+    } catch (e) {
+      console.error("Failed to parse progress blob", e);
+    }
+  }
+  return progressMap;
+}
 
 // ---------- Global subject/category/bank answer counters ----------
 // Powers admin "most answered" leaderboards. Counter docs live in three
@@ -269,7 +302,7 @@ export const Route = createFileRoute("/api/qbank")({
             return json({ threshold: settings.threshold }, 200, cors);
           } catch (e) {
             console.error("[peer-public] error:", e);
-            return json({ threshold: 50 }, 200, cors);
+            return json({ threshold: 5 }, 200, cors);
           }
         }
 
@@ -281,6 +314,9 @@ export const Route = createFileRoute("/api/qbank")({
           const user = await verifyFirebaseIdToken(m[1]);
           const uid = String(user.sub || user.user_id || "");
           if (!uid) return json({ error: "Unauthorized" }, 401, cors);
+
+          const gateBlocked = await enforceMaintenanceGate(request, user, cors);
+          if (gateBlocked) return gateBlocked;
 
           const userLimit = rateLimit(`qbank:uid:${uid}`, 60_000, 60);
           if (!userLimit.ok) return rateLimitResponse(userLimit.retryAfter, cors);
@@ -524,228 +560,128 @@ export const Route = createFileRoute("/api/qbank")({
           if (action === "get_questions") {
             const qbankId = urlObj.searchParams.get("qbankId");
             const onlyProgress = urlObj.searchParams.get("onlyProgress") === "true";
+            if (!onlyProgress) {
+              return json(
+                {
+                  error:
+                    "Bulk question download is disabled. Use get_bank_index for taxonomy/counts and POST get_test_batch (max 40) for encrypted test delivery.",
+                  code: "bulk_disabled",
+                },
+                410,
+                { ...cors, "cache-control": "no-store" },
+              );
+            }
             if (!qbankId) return json({ error: "Missing qbankId" }, 400, cors);
-            
-            // Validate alphanumeric to prevent basic injection, though it's just a path param
             if (!/^[a-zA-Z0-9_-]+$/.test(qbankId)) return json({ error: "Invalid qbankId" }, 400, cors);
 
-            // Security: Verify user has access to this QBank.
-            // Profile (60s cache) + bank metadata (shared list cache) = 0
-            // reads when warm; only the progress blob below costs a read.
-            // Security: Verify user has access to this QBank (profile 60s
-            // cache + shared bank metadata; exactly one fresh profile read
-            // before giving up, so a just-approved grant is never missed).
             const access = await resolveBankAccess(sa, token, uid, qbankId);
             if (!access.ok && access.status === 404) {
               return json({ error: "QBank not found" }, 404, cors);
             }
             if (!access.ok) {
-              return json({
-                error: "Forbidden: You do not have access to this QBank.",
-                detail: {
-                  bankKind: access.meta?.kind || "unknown",
-                  bankCountry: access.meta?.country || "unknown",
-                  profileCountry: access.profile.country || "(none)",
-                  grantListed: access.profile.grants.includes(qbankId),
+              return json(
+                {
+                  error: "Forbidden: You do not have access to this QBank.",
+                  detail: {
+                    bankKind: access.meta?.kind || "unknown",
+                    bankCountry: access.meta?.country || "unknown",
+                    profileCountry: access.profile.country || "(none)",
+                    grantListed: access.profile.grants.includes(qbankId),
+                  },
                 },
-              }, 403, cors);
+                403,
+                cors,
+              );
             }
 
-            // Batched access bundle (?includeAccess=1): lets the client skip
-            // the standalone bootstrap_access roundtrip. The bundle is
-            // already resolved for the check above (5m cache, 0 extra reads
-            // when warm).
             let accessBundle: ReturnType<typeof buildAccessBundle> | null = null;
             if (urlObj.searchParams.get("includeAccess") === "1" || urlObj.searchParams.get("includeAccess") === "true") {
               try {
-                accessBundle = access.bundle || await getAccessBundleCached(sa, token, uid);
-              } catch { /* progress still returns, just without the bundle */ }
+                accessBundle = access.bundle || (await getAccessBundleCached(sa, token, uid));
+              } catch { /* progress still returns */ }
             }
 
-            const questions: any[] = [];
-            
-            if (!onlyProgress) {
-              const storageProvider = access.meta?.storage_provider;
-              let fetchedFromChunks = false;
-
-              if (storageProvider === "r2") {
-                const s3Client = new S3Client({
-                  region: "auto",
-                  endpoint: process.env.R2_ENDPOINT!,
-                  forcePathStyle: true,
-                  credentials: {
-                    accessKeyId: process.env.R2_ACCESS_KEY_ID!,
-                    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
-                  },
-                });
-                try {
-                  const objRes = await s3Client.send(new GetObjectCommand({
-                    Bucket: process.env.R2_BUCKET_NAME || "curaq",
-                    Key: `qbanks/${qbankId}/chunks.json.gz`,
-                  }));
-                  const bytes = await objRes.Body?.transformToByteArray();
-                  if (bytes) {
-                    const rawJson = gunzipSync(bytes).toString('utf-8');
-                    const parsed = JSON.parse(rawJson);
-                    questions.push(...parsed);
-                    fetchedFromChunks = true;
-                  }
-                } catch (e) {
-                  console.error("Failed to fetch chunks from R2", e);
-                }
-              }
-
-              // 1. Try fetching from Firestore chunks (if not already fetched from R2)
-              if (!fetchedFromChunks) {
-              let chunkToken = "";
-              const allChunks: any[] = [];
-              while (true) {
-                const params = new URLSearchParams({ pageSize: "100" });
-                if (chunkToken) params.set("pageToken", chunkToken);
-                const chunkUrl = `https://firestore.googleapis.com/v1/projects/${sa.project_id}/databases/(default)/documents/qbanks/${qbankId}/chunks?${params}`;
-                const chunkRes = await fetch(chunkUrl, { headers: { Authorization: `Bearer ${token}` } });
-                if (!chunkRes.ok || chunkRes.status === 404) break;
-                
-                const chunkData = await chunkRes.json();
-                if (chunkData.documents && chunkData.documents.length > 0) {
-                  fetchedFromChunks = true;
-                  allChunks.push(...chunkData.documents);
-                }
-                chunkToken = chunkData.nextPageToken || "";
-                if (!chunkToken) break;
-              }
-
-              if (fetchedFromChunks) {
-                  allChunks.sort((a, b) => {
-                     const aIdx = parseInt(a.fields?.index?.integerValue || "0", 10);
-                     const bIdx = parseInt(b.fields?.index?.integerValue || "0", 10);
-                     return aIdx - bIdx;
-                  });
-                  for (const doc of allChunks) {
-                     const dataStr = doc.fields?.data?.stringValue;
-                     if (dataStr) {
-                        try {
-                          let parsedChunk;
-                          if (dataStr.trim().startsWith("[")) {
-                            parsedChunk = JSON.parse(dataStr);
-                          } else {
-                            const buf = Buffer.from(dataStr, 'base64');
-                            const rawJson = gunzipSync(buf).toString('utf-8');
-                            parsedChunk = JSON.parse(rawJson);
-                          }
-                          questions.push(...parsedChunk);
-                        } catch (e) {
-                          console.error("Failed to parse chunk", doc.name, e);
-                        }
-                     }
-                  }
-              }
-              }
-
-              // 2. Fallback to fetching individual questions if no chunks exist
-              if (!fetchedFromChunks) {
-                let pageTokenQ = "";
-                while (true) {
-                  const params = new URLSearchParams({ pageSize: "300" });
-                  if (pageTokenQ) params.set("pageToken", pageTokenQ);
-                  const qRes = await fetch(
-                    `https://firestore.googleapis.com/v1/projects/${sa.project_id}/databases/(default)/documents/qbanks/${qbankId}/questions?${params}`,
-                    {
-                      method: "GET",
-                      headers: { Authorization: `Bearer ${token}` }
-                    }
-                  );
-                  
-                  if (!qRes.ok && qRes.status !== 404) return json({ error: "Failed to load questions" }, 500, cors);
-                  if (qRes.status === 404) break;
-                  
-                  const qData = await qRes.json();
-                  if (qData && Array.isArray(qData.documents)) {
-                    for (const doc of qData.documents) {
-                      const id = doc.name.split("/").pop();
-                      const text = doc.fields?.questionText?.stringValue || "";
-                      const dataStr = doc.fields?.data?.stringValue;
-                      
-                      if (dataStr) {
-                        try {
-                          const parsed = JSON.parse(dataStr);
-                          questions.push({ id, text, data: parsed });
-                        } catch (e) {
-                          console.error("Failed to parse qbank question", id, e);
-                        }
-                      }
-                    }
-                  }
-                  pageTokenQ = qData.nextPageToken || "";
-                  if (!pageTokenQ) break;
-                }
-              }
-            }
-            
-            const progressMap: Record<string, any> = {};
-            const pRes = await fetch(
-              `https://firestore.googleapis.com/v1/projects/${sa.project_id}/databases/(default)/documents/users_index/${uid}/qbank_progress_blobs/${qbankId}`,
-              { headers: { Authorization: `Bearer ${token}` } }
+            const progressMap = await loadUserProgressMap(sa.project_id, token, uid, qbankId);
+            return json(
+              { questions: [], progress: progressMap, ...(accessBundle ? { access: accessBundle } : {}) },
+              200,
+              { ...cors, "cache-control": "no-store" },
             );
-            
-            if (pRes.ok) {
-              try {
-                const doc = await pRes.json();
-                const fields = doc.fields?.progress?.mapValue?.fields || {};
-                for (const [qId, val] of Object.entries(fields)) {
-                  const data: any = (val as any).mapValue?.fields || {};
-                  progressMap[qId] = {
-                    correct: data.correct?.booleanValue,
-                    timeTakenMs: parseInt(data.timeTakenMs?.integerValue || "0", 10),
-                    marked: data.marked?.booleanValue || false,
-                    note: data.note?.stringValue || "",
-                    omitted: data.omitted?.booleanValue || false,
-                  };
-                }
-              } catch (e) {
-                console.error("Failed to parse progress blob", e);
-              }
+          }
+
+          if (action === "get_bank_index") {
+            // Taxonomy/filter metadata ONLY (id + subject/chapter/system/topic/tags/retired).
+            // Never includes question text, options, images, or answers.
+            const qbankId = urlObj.searchParams.get("qbankId");
+            if (!qbankId) return json({ error: "Missing qbankId" }, 400, cors);
+            if (!/^[a-zA-Z0-9_-]+$/.test(qbankId)) return json({ error: "Invalid qbankId" }, 400, cors);
+
+            const idxLimit = await rateLimitGlobal(`qbank-index:uid:${uid}`, 60_000, 30);
+            if (!idxLimit.ok) return rateLimitResponse(idxLimit.retryAfter, cors);
+
+            const access = await resolveBankAccess(sa, token, uid, qbankId);
+            if (!access.ok && access.status === 404) {
+              return json({ error: "QBank not found" }, 404, cors);
+            }
+            if (!access.ok) {
+              return json(
+                {
+                  error: "Forbidden: You do not have access to this QBank.",
+                  detail: {
+                    bankKind: access.meta?.kind || "unknown",
+                    bankCountry: access.meta?.country || "unknown",
+                    profileCountry: access.profile.country || "(none)",
+                    grantListed: access.profile.grants.includes(qbankId),
+                  },
+                },
+                403,
+                cors,
+              );
             }
 
-            if (!onlyProgress && questions.length > 0) {
-              // Stems-only + per-bank key (same contract as /api/qbank_static).
-              const { stems } = splitQuestionsForStatic(questions);
-              const bankCountry = access.meta?.country || "global";
+            let accessBundle: ReturnType<typeof buildAccessBundle> | null = null;
+            if (urlObj.searchParams.get("includeAccess") === "1" || urlObj.searchParams.get("includeAccess") === "true") {
               try {
-                const encryptedQuestions = await encryptForBank(JSON.stringify(stems), qbankId, bankCountry);
-                return json({ encryptedQuestions, answersSplit: true, progress: progressMap, ...(accessBundle ? { access: accessBundle } : {}) }, 200, cors);
-              } catch (e: any) {
-                console.error("[get_questions] DRM key missing:", e?.message);
-                return json({ error: "Server misconfigured" }, 500, cors);
-              }
+                accessBundle = access.bundle || (await getAccessBundleCached(sa, token, uid));
+              } catch { /* index still returns */ }
             }
 
-            return json({ questions, progress: progressMap, ...(accessBundle ? { access: accessBundle } : {}) }, 200, cors);
+            const expectedUpdatedAt = Number(access.meta?.updatedAt || 0);
+            const [index, progressMap] = await Promise.all([
+              loadBankIndexOnly(sa, token, qbankId, access.meta?.storage_provider, expectedUpdatedAt),
+              loadUserProgressMap(sa.project_id, token, uid, qbankId),
+            ]);
+
+            return json(
+              {
+                index,
+                indexOnly: true,
+                total: index.length,
+                updatedAt: expectedUpdatedAt,
+                progress: progressMap,
+                ...(accessBundle ? { access: accessBundle } : {}),
+              },
+              200,
+              { ...cors, "cache-control": "no-store" },
+            );
           }
 
           if (action === "get_answers") {
-            // On-demand answer slice for stems-only clients. Served from the
-            // bank's private R2 chunks via a 5-min in-memory answer map: 0
-            // Firestore reads on the hot path (or 0 reads + 1 R2 GET on map
-            // build). Firestore single-doc reads happen ONLY for ids missing
-            // from R2 (legacy banks / brand-new questions). Still strictly
-            // rate-limited so bulk-scraping 37k answers takes thousands of
-            // throttled calls instead of 1 download.
             const qbankId = urlObj.searchParams.get("qbankId");
             const rawIds = urlObj.searchParams.get("ids") || "";
             if (!qbankId) return json({ error: "Missing qbankId" }, 400, cors);
             if (!/^[a-zA-Z0-9_-]+$/.test(qbankId)) return json({ error: "Invalid qbankId" }, 400, cors);
             const ids = rawIds.split(",").map((s) => s.trim()).filter((s) => /^[a-zA-Z0-9_-]{1,64}$/.test(s));
             if (ids.length === 0) return json({ error: "Missing ids" }, 400, cors);
-            if (ids.length > 50) return json({ error: "Too many ids (max 50)" }, 400, cors);
-            const uniq = [...new Set(ids)].slice(0, 50);
-            const ansLimit = rateLimit(`qbank-answers:${uid}`, 60_000, 60);
+            if (ids.length > MAX_TEST_BATCH) return json({ error: `Too many ids (max ${MAX_TEST_BATCH})` }, 400, cors);
+            const uniq = [...new Set(ids)].slice(0, MAX_TEST_BATCH);
+            const ansLimit = await rateLimitGlobal(`qbank-answers:${uid}`, 60_000, 35);
             if (!ansLimit.ok) return rateLimitResponse(ansLimit.retryAfter, cors);
             const access = await resolveBankAccess(sa, token, uid, qbankId);
             if (!access.ok) return json({ error: access.status === 404 ? "QBank not found" : "Forbidden" }, access.status === 404 ? 404 : 403, cors);
             const { getBulkAnswers } = await import("@/lib/qbank-answers.server");
             const answers = await getBulkAnswers(sa, token, qbankId, uniq, access.meta?.storage_provider);
-            return json({ answers }, 200, cors);
+            return json({ answers }, 200, { ...cors, "cache-control": "no-store" });
           }
 
           if (action === "get_study_concept") {
@@ -829,6 +765,9 @@ export const Route = createFileRoute("/api/qbank")({
           const uid = String(user.sub || user.user_id || "");
           if (!uid) return json({ error: "Unauthorized" }, 401, cors);
 
+          const gateBlocked = await enforceMaintenanceGate(request, user, cors);
+          if (gateBlocked) return gateBlocked;
+
           const userLimit = rateLimit(`qbank:uid:${uid}`, 60_000, 60);
           if (!userLimit.ok) return rateLimitResponse(userLimit.retryAfter, cors);
 
@@ -847,6 +786,141 @@ export const Route = createFileRoute("/api/qbank")({
           const body = (await request.json()) as any;
           const sa = getServiceAccount();
           const token = await getGoogleAccessToken();
+
+          if (body.action === "get_test_batch") {
+            const qbankId = String(body.qbankId || "").trim();
+            if (!qbankId || !/^[a-zA-Z0-9_-]+$/.test(qbankId)) {
+              return json({ error: "Invalid qbankId" }, 400, cors);
+            }
+            const rawIds: unknown[] = Array.isArray(body.questionIds) ? body.questionIds : [];
+            if (rawIds.length === 0) {
+              return json({ error: "Missing questionIds" }, 400, cors);
+            }
+            if (rawIds.length > MAX_TEST_BATCH) {
+              return json(
+                { error: `Too many questions requested (max ${MAX_TEST_BATCH} per batch)` },
+                400,
+                { ...cors, "cache-control": "no-store" },
+              );
+            }
+            const seenIds = new Set<string>();
+            const requestedIds: string[] = [];
+            for (const item of rawIds) {
+              const id = String(item || "").trim();
+              if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) continue;
+              if (seenIds.has(id)) continue;
+              seenIds.add(id);
+              requestedIds.push(id);
+            }
+            if (requestedIds.length === 0) {
+              return json({ error: "No valid questionIds" }, 400, cors);
+            }
+            if (!body.clientPubJwk || typeof body.clientPubJwk !== "object") {
+              return json({ error: "Missing clientPubJwk for session encryption" }, 400, cors);
+            }
+
+            const batchMinLimit = await rateLimitGlobal(`qbank-batch:uid:${uid}`, 60_000, 12);
+            if (!batchMinLimit.ok) return rateLimitResponse(batchMinLimit.retryAfter, cors);
+            const batchHrLimit = await rateLimitGlobal(`qbank-batch-hr:uid:${uid}`, 3600_000, 80);
+            if (!batchHrLimit.ok) return rateLimitResponse(batchHrLimit.retryAfter, cors);
+
+            const access = await resolveBankAccess(sa, token, uid, qbankId);
+            if (!access.ok && access.status === 404) {
+              return json({ error: "QBank not found" }, 404, cors);
+            }
+            if (!access.ok) {
+              return json(
+                {
+                  error: "Forbidden: You do not have access to this QBank.",
+                  detail: {
+                    bankKind: access.meta?.kind || "unknown",
+                    bankCountry: access.meta?.country || "unknown",
+                    profileCountry: access.profile.country || "(none)",
+                    grantListed: access.profile.grants.includes(qbankId),
+                  },
+                },
+                403,
+                cors,
+              );
+            }
+
+            const expectedUpdatedAt = Number(access.meta?.updatedAt || 0);
+            const batch = await loadTestBatchStems(
+              sa,
+              token,
+              qbankId,
+              requestedIds,
+              access.meta?.storage_provider,
+              expectedUpdatedAt,
+            );
+
+            try {
+              const { encryptedPayload, serverPubJwk } = await encryptWithEphemeralECDH(
+                JSON.stringify(batch),
+                body.clientPubJwk,
+              );
+              console.info(`[qbank_batch] uid=${uid} bank=${qbankId} count=${batch.length} ip=${ip}`);
+              return json(
+                { encryptedBatch: encryptedPayload, serverPubJwk, ecdh: true, count: batch.length },
+                200,
+                { ...cors, "cache-control": "no-store" },
+              );
+            } catch (err) {
+              console.warn("[qbank_batch] ECDH error:", (err as Error).message);
+              return json({ error: "Invalid encryption key parameters" }, 400, cors);
+            }
+          }
+
+          if (body.action === "get_answers_batch") {
+            const qbankId = String(body.qbankId || "").trim();
+            if (!qbankId || !/^[a-zA-Z0-9_-]+$/.test(qbankId)) {
+              return json({ error: "Invalid qbankId" }, 400, cors);
+            }
+            const rawIds: unknown[] = Array.isArray(body.ids) ? body.ids : [];
+            if (rawIds.length === 0) return json({ error: "Missing ids" }, 400, cors);
+            if (rawIds.length > MAX_TEST_BATCH) {
+              return json({ error: `Too many ids (max ${MAX_TEST_BATCH})` }, 400, cors);
+            }
+            const seen = new Set<string>();
+            const uniq: string[] = [];
+            for (const item of rawIds) {
+              const id = String(item || "").trim();
+              if (/^[a-zA-Z0-9_-]{1,64}$/.test(id) && !seen.has(id)) {
+                seen.add(id);
+                uniq.push(id);
+              }
+            }
+            if (uniq.length === 0) return json({ error: "Missing valid ids" }, 400, cors);
+            if (!body.clientPubJwk || typeof body.clientPubJwk !== "object") {
+              return json({ error: "Missing clientPubJwk for session encryption" }, 400, cors);
+            }
+
+            const ansLimit = await rateLimitGlobal(`qbank-answers-batch:uid:${uid}`, 60_000, 35);
+            if (!ansLimit.ok) return rateLimitResponse(ansLimit.retryAfter, cors);
+
+            const access = await resolveBankAccess(sa, token, uid, qbankId);
+            if (!access.ok) {
+              return json({ error: access.status === 404 ? "QBank not found" : "Forbidden" }, access.status === 404 ? 404 : 403, cors);
+            }
+
+            const { getBulkAnswers } = await import("@/lib/qbank-answers.server");
+            const answers = await getBulkAnswers(sa, token, qbankId, uniq, access.meta?.storage_provider);
+
+            try {
+              const { encryptedPayload, serverPubJwk } = await encryptWithEphemeralECDH(
+                JSON.stringify(answers),
+                body.clientPubJwk,
+              );
+              return json(
+                { encryptedAnswers: encryptedPayload, serverPubJwk, ecdh: true },
+                200,
+                { ...cors, "cache-control": "no-store" },
+              );
+            } catch (err) {
+              console.warn("[qbank_answers_batch] ECDH error:", (err as Error).message);
+              return json({ error: "Invalid encryption key parameters" }, 400, cors);
+            }
+          }
 
           if (body.action === "complete_onboarding") {
             const name = String(body.name || "").trim().slice(0, 60);
@@ -1587,11 +1661,10 @@ export const Route = createFileRoute("/api/qbank")({
           }
           
           if (body.action === "batch_log_peer_votes") {
-            // DISABLED for now: peer stats fully off (0 reads + 0 writes).
-            // Early return BEFORE any Firestore touch, so even stale cached
-            // clients (v26-v29) that still flush their IDB outbox can't
-            // write. Re-enable by setting PEER_STATS_WRITE_ENABLED = true.
-            const PEER_STATS_WRITE_ENABLED = false;
+            // Peer stats writes are enabled. Votes are blind increments in a
+            // single batched commit (no reads), so concurrent clients can't
+            // lose votes and the cost stays ~1 write per voted question.
+            const PEER_STATS_WRITE_ENABLED = true;
             if (!PEER_STATS_WRITE_ENABLED) {
               return json({ ok: true, counted: 0, disabled: true }, 200, cors);
             }
@@ -1625,7 +1698,7 @@ export const Route = createFileRoute("/api/qbank")({
               transform: {
                 document: `projects/${sa.project_id}/databases/(default)/documents/questionStats/${qid}`,
                 fieldTransforms: [
-                  { fieldPath: `userCounts.${idx}`, increment: { integerValue: "1" } },
+                  { fieldPath: `userCounts.\`${idx}\``, increment: { integerValue: "1" } },
                   { fieldPath: "total", increment: { integerValue: "1" } },
                   { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" },
                 ],

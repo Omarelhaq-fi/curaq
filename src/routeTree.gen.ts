@@ -20,6 +20,7 @@ import { Route as ApiActivityRouteImport } from './routes/api/activity'
 import { Route as ApiAdminRouteImport } from './routes/api/admin'
 import { Route as ApiAiRouteImport } from './routes/api/ai'
 import { Route as ApiAiImageRouteImport } from './routes/api/ai-image'
+import { Route as ApiGateRouteImport } from './routes/api/gate'
 import { Route as ApiKashierRouteImport } from './routes/api/kashier'
 import { Route as ApiNotificationsRouteImport } from './routes/api/notifications'
 import { Route as ApiPeerStatsRouteImport } from './routes/api/peer-stats'
@@ -31,6 +32,7 @@ import { Route as QbanksEgyptRouteImport } from './routes/qbanks/egypt'
 import { Route as QbanksPlabRouteImport } from './routes/qbanks/plab'
 import { Route as QbanksTunisiaRouteImport } from './routes/qbanks/tunisia'
 import { Route as QbanksUsmleRouteImport } from './routes/qbanks/usmle'
+import { Route as ApiPublicCoverRouteImport } from './routes/api/public/cover'
 import { Route as ApiPublicPeerStatsThresholdRouteImport } from './routes/api/public/peer-stats-threshold'
 import { Route as ApiPublicQbanksRouteImport } from './routes/api/public/qbanks'
 import { Route as ApiPublicYoutubeTranscriptRouteImport } from './routes/api/public/youtube-transcript'
@@ -93,6 +95,11 @@ const ApiAiImageRoute = ApiAiImageRouteImport.update({
   path: '/api/ai-image',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiGateRoute = ApiGateRouteImport.update({
+  id: '/api/gate',
+  path: '/api/gate',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiKashierRoute = ApiKashierRouteImport.update({
   id: '/api/kashier',
   path: '/api/kashier',
@@ -148,6 +155,11 @@ const QbanksUsmleRoute = QbanksUsmleRouteImport.update({
   path: '/qbanks/usmle',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicCoverRoute = ApiPublicCoverRouteImport.update({
+  id: '/api/public/cover',
+  path: '/api/public/cover',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPublicPeerStatsThresholdRoute =
   ApiPublicPeerStatsThresholdRouteImport.update({
     id: '/api/public/peer-stats-threshold',
@@ -193,6 +205,7 @@ export interface FileRoutesByFullPath {
   '/api/admin': typeof ApiAdminRoute
   '/api/ai': typeof ApiAiRoute
   '/api/ai-image': typeof ApiAiImageRoute
+  '/api/gate': typeof ApiGateRoute
   '/api/kashier': typeof ApiKashierRoute
   '/api/notifications': typeof ApiNotificationsRoute
   '/api/peer-stats': typeof ApiPeerStatsRoute
@@ -204,6 +217,7 @@ export interface FileRoutesByFullPath {
   '/qbanks/plab': typeof QbanksPlabRoute
   '/qbanks/tunisia': typeof QbanksTunisiaRoute
   '/qbanks/usmle': typeof QbanksUsmleRoute
+  '/api/public/cover': typeof ApiPublicCoverRoute
   '/api/public/peer-stats-threshold': typeof ApiPublicPeerStatsThresholdRoute
   '/api/public/qbanks': typeof ApiPublicQbanksRoute
   '/api/public/youtube-transcript': typeof ApiPublicYoutubeTranscriptRoute
@@ -223,6 +237,7 @@ export interface FileRoutesByTo {
   '/api/admin': typeof ApiAdminRoute
   '/api/ai': typeof ApiAiRoute
   '/api/ai-image': typeof ApiAiImageRoute
+  '/api/gate': typeof ApiGateRoute
   '/api/kashier': typeof ApiKashierRoute
   '/api/notifications': typeof ApiNotificationsRoute
   '/api/peer-stats': typeof ApiPeerStatsRoute
@@ -234,6 +249,7 @@ export interface FileRoutesByTo {
   '/qbanks/plab': typeof QbanksPlabRoute
   '/qbanks/tunisia': typeof QbanksTunisiaRoute
   '/qbanks/usmle': typeof QbanksUsmleRoute
+  '/api/public/cover': typeof ApiPublicCoverRoute
   '/api/public/peer-stats-threshold': typeof ApiPublicPeerStatsThresholdRoute
   '/api/public/qbanks': typeof ApiPublicQbanksRoute
   '/api/public/youtube-transcript': typeof ApiPublicYoutubeTranscriptRoute
@@ -254,6 +270,7 @@ export interface FileRoutesById {
   '/api/admin': typeof ApiAdminRoute
   '/api/ai': typeof ApiAiRoute
   '/api/ai-image': typeof ApiAiImageRoute
+  '/api/gate': typeof ApiGateRoute
   '/api/kashier': typeof ApiKashierRoute
   '/api/notifications': typeof ApiNotificationsRoute
   '/api/peer-stats': typeof ApiPeerStatsRoute
@@ -265,6 +282,7 @@ export interface FileRoutesById {
   '/qbanks/plab': typeof QbanksPlabRoute
   '/qbanks/tunisia': typeof QbanksTunisiaRoute
   '/qbanks/usmle': typeof QbanksUsmleRoute
+  '/api/public/cover': typeof ApiPublicCoverRoute
   '/api/public/peer-stats-threshold': typeof ApiPublicPeerStatsThresholdRoute
   '/api/public/qbanks': typeof ApiPublicQbanksRoute
   '/api/public/youtube-transcript': typeof ApiPublicYoutubeTranscriptRoute
@@ -286,6 +304,7 @@ export interface FileRouteTypes {
     | '/api/admin'
     | '/api/ai'
     | '/api/ai-image'
+    | '/api/gate'
     | '/api/kashier'
     | '/api/notifications'
     | '/api/peer-stats'
@@ -297,6 +316,7 @@ export interface FileRouteTypes {
     | '/qbanks/plab'
     | '/qbanks/tunisia'
     | '/qbanks/usmle'
+    | '/api/public/cover'
     | '/api/public/peer-stats-threshold'
     | '/api/public/qbanks'
     | '/api/public/youtube-transcript'
@@ -316,6 +336,7 @@ export interface FileRouteTypes {
     | '/api/admin'
     | '/api/ai'
     | '/api/ai-image'
+    | '/api/gate'
     | '/api/kashier'
     | '/api/notifications'
     | '/api/peer-stats'
@@ -327,6 +348,7 @@ export interface FileRouteTypes {
     | '/qbanks/plab'
     | '/qbanks/tunisia'
     | '/qbanks/usmle'
+    | '/api/public/cover'
     | '/api/public/peer-stats-threshold'
     | '/api/public/qbanks'
     | '/api/public/youtube-transcript'
@@ -346,6 +368,7 @@ export interface FileRouteTypes {
     | '/api/admin'
     | '/api/ai'
     | '/api/ai-image'
+    | '/api/gate'
     | '/api/kashier'
     | '/api/notifications'
     | '/api/peer-stats'
@@ -357,6 +380,7 @@ export interface FileRouteTypes {
     | '/qbanks/plab'
     | '/qbanks/tunisia'
     | '/qbanks/usmle'
+    | '/api/public/cover'
     | '/api/public/peer-stats-threshold'
     | '/api/public/qbanks'
     | '/api/public/youtube-transcript'
@@ -377,6 +401,7 @@ export interface RootRouteChildren {
   ApiAdminRoute: typeof ApiAdminRoute
   ApiAiRoute: typeof ApiAiRoute
   ApiAiImageRoute: typeof ApiAiImageRoute
+  ApiGateRoute: typeof ApiGateRoute
   ApiKashierRoute: typeof ApiKashierRoute
   ApiNotificationsRoute: typeof ApiNotificationsRoute
   ApiPeerStatsRoute: typeof ApiPeerStatsRoute
@@ -388,6 +413,7 @@ export interface RootRouteChildren {
   QbanksPlabRoute: typeof QbanksPlabRoute
   QbanksTunisiaRoute: typeof QbanksTunisiaRoute
   QbanksUsmleRoute: typeof QbanksUsmleRoute
+  ApiPublicCoverRoute: typeof ApiPublicCoverRoute
   ApiPublicPeerStatsThresholdRoute: typeof ApiPublicPeerStatsThresholdRoute
   ApiPublicQbanksRoute: typeof ApiPublicQbanksRoute
   ApiPublicYoutubeTranscriptRoute: typeof ApiPublicYoutubeTranscriptRoute
@@ -475,6 +501,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAiImageRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/gate': {
+      id: '/api/gate'
+      path: '/api/gate'
+      fullPath: '/api/gate'
+      preLoaderRoute: typeof ApiGateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/kashier': {
       id: '/api/kashier'
       path: '/api/kashier'
@@ -552,6 +585,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof QbanksUsmleRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/cover': {
+      id: '/api/public/cover'
+      path: '/api/public/cover'
+      fullPath: '/api/public/cover'
+      preLoaderRoute: typeof ApiPublicCoverRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/peer-stats-threshold': {
       id: '/api/public/peer-stats-threshold'
       path: '/api/public/peer-stats-threshold'
@@ -609,6 +649,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAdminRoute: ApiAdminRoute,
   ApiAiRoute: ApiAiRoute,
   ApiAiImageRoute: ApiAiImageRoute,
+  ApiGateRoute: ApiGateRoute,
   ApiKashierRoute: ApiKashierRoute,
   ApiNotificationsRoute: ApiNotificationsRoute,
   ApiPeerStatsRoute: ApiPeerStatsRoute,
@@ -620,6 +661,7 @@ const rootRouteChildren: RootRouteChildren = {
   QbanksPlabRoute: QbanksPlabRoute,
   QbanksTunisiaRoute: QbanksTunisiaRoute,
   QbanksUsmleRoute: QbanksUsmleRoute,
+  ApiPublicCoverRoute: ApiPublicCoverRoute,
   ApiPublicPeerStatsThresholdRoute: ApiPublicPeerStatsThresholdRoute,
   ApiPublicQbanksRoute: ApiPublicQbanksRoute,
   ApiPublicYoutubeTranscriptRoute: ApiPublicYoutubeTranscriptRoute,

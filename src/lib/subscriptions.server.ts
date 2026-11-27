@@ -4,6 +4,9 @@
 
 import { fsGetDoc, fsPatchDoc, toFieldsPatch, resetUserCredits, type Plan } from "./quota.server";
 import type { PayablePlan, Currency } from "./pricing.server";
+import { getServiceAccount, getGoogleAccessToken } from "./firebase.server";
+import { invalidateUserProfile } from "./qbank-cache.server";
+import { invalidateAccessBundle } from "./qbank-access.server";
 
 export type SubStatus = "active" | "past_due" | "canceled" | "pending";
 
@@ -188,7 +191,10 @@ export type PendingStatus = "pending" | "verified" | "activated";
 
 export type PendingOrder = {
   uid: string;
-  plan: PayablePlan;
+  kind?: "subscription" | "qbank";
+  plan?: PayablePlan;
+  qbankId?: string;
+  qbankName?: string;
   currency: Currency;
   amount: number;
   createdAt: number;
@@ -196,15 +202,19 @@ export type PendingOrder = {
 };
 
 export async function savePendingOrder(orderId: string, p: PendingOrder): Promise<void> {
-  const fields = toFieldsPatch({
+  const payload: Record<string, string | number | null> = {
     uid: p.uid,
-    plan: p.plan,
+    kind: p.kind || "subscription",
     currency: p.currency,
     amount: Math.round(p.amount * 100),
     createdAt: p.createdAt,
     status: p.status || "pending",
-  });
-  await fsPatchDoc(PENDING_PATH(orderId), fields, ["uid", "plan", "currency", "amount", "createdAt", "status"]);
+  };
+  if (p.plan) payload.plan = p.plan;
+  if (p.qbankId) payload.qbankId = p.qbankId;
+  if (p.qbankName) payload.qbankName = p.qbankName;
+  const fields = toFieldsPatch(payload);
+  await fsPatchDoc(PENDING_PATH(orderId), fields, Object.keys(payload));
 }
 
 export async function markPendingStatus(orderId: string, status: PendingStatus): Promise<void> {
@@ -217,18 +227,61 @@ export async function getPendingOrder(orderId: string): Promise<PendingOrder | n
   if (!doc) return null;
   const f = doc.fields || {};
   const uid = f.uid?.stringValue;
+  const kind = (f.kind?.stringValue as "subscription" | "qbank" | undefined) || "subscription";
   const plan = f.plan?.stringValue as PayablePlan | undefined;
+  const qbankId = f.qbankId?.stringValue || undefined;
+  const qbankName = f.qbankName?.stringValue || undefined;
   const currency = f.currency?.stringValue as Currency | undefined;
   const amountCents = Number(f.amount?.integerValue || 0);
-  if (!uid || !plan || !currency) return null;
+  if (!uid || !currency) return null;
+  if (kind === "qbank" && !qbankId) return null;
+  if (kind !== "qbank" && !plan) return null;
   return {
     uid,
+    kind,
     plan,
+    qbankId,
+    qbankName,
     currency,
     amount: amountCents / 100,
     createdAt: Number(f.createdAt?.integerValue || 0),
     status: (f.status?.stringValue as PendingStatus) || "pending",
   };
+}
+
+/**
+ * Grant permanent access to a single purchased QBank/module in `users_index/{uid}.qbankGrants`.
+ * Idempotent: safe to call from both webhook and return-URL handler.
+ */
+export async function grantQbankAccess(uid: string, qbankId: string): Promise<void> {
+  if (!uid || !/^[a-zA-Z0-9_-]+$/.test(qbankId)) return;
+  const sa = getServiceAccount();
+  const token = await getGoogleAccessToken();
+  const userUrl = `https://firestore.googleapis.com/v1/projects/${sa.project_id}/databases/(default)/documents/users_index/${encodeURIComponent(uid)}`;
+  const res = await fetch(userUrl, { headers: { Authorization: `Bearer ${token}` } });
+  const userData = res.ok ? await res.json() : { fields: {} };
+  const existingGrants: string[] = (userData.fields?.qbankGrants?.arrayValue?.values || [])
+    .map((v: any) => String(v.stringValue || ""))
+    .filter(Boolean);
+  if (!existingGrants.includes(qbankId)) {
+    const merged = [...new Set([...existingGrants, qbankId])].slice(0, 500);
+    const patchRes = await fetch(`${userUrl}?updateMask.fieldPaths=qbankGrants`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        fields: {
+          qbankGrants: {
+            arrayValue: { values: merged.map((id) => ({ stringValue: id })) },
+          },
+        },
+      }),
+    });
+    if (!patchRes.ok) {
+      throw new Error(`grantQbankAccess patch failed: ${patchRes.status}`);
+    }
+  }
+  invalidateUserProfile(uid);
+  invalidateAccessBundle(uid);
 }
 
 export function isPendingOrderFresh(p: PendingOrder): boolean {

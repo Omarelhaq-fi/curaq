@@ -89,7 +89,14 @@ export function patchCachedQbankStorageProvider(id: string, provider: string): v
 /** Country/kind/storage lookup for access checks without a Firestore read. */
 export function findCachedQbankMeta(
   id: string,
-): { id: string; country: string; kind: string; accessTier: "free" | "paid"; storage_provider?: string } | null {
+): {
+  id: string;
+  country: string;
+  kind: string;
+  accessTier: "free" | "paid";
+  storage_provider?: string;
+  updatedAt: number;
+} | null {
   const c = getQbankListCache();
   if (!c) return null;
   const b = c.banks.find((x) => x.id === id);
@@ -100,6 +107,7 @@ export function findCachedQbankMeta(
     kind: String(b.kind || "main"),
     accessTier: b.accessTier === "paid" ? "paid" : "free",
     storage_provider: typeof b.storage_provider === "string" ? b.storage_provider : undefined,
+    updatedAt: typeof b.updatedAt === "number" && Number.isFinite(b.updatedAt) ? b.updatedAt : 0,
   };
 }
 
