@@ -30,6 +30,7 @@
   window.setQBankNav = function(path) {
     try {
       document.querySelectorAll('nav a[data-path]').forEach(a => {
+        a.classList.remove('pf-nav-active');
         a.classList.remove(
           'qbank-nav-active',
           'border-[#007a7a]', 'bg-[#007a7a]/5', 'bg-[#e6f2f2]', 'text-[#007a7a]', 'font-bold',
@@ -53,6 +54,59 @@
     const btn = document.getElementById("qbank-nav-btn");
     if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
   };
+
+  // ── Foldable sidebar + collapsible Performance submenu ──────────────────
+  (function initSidebarFolding() {
+    const updateFoldButton = () => {
+      const folded = document.body.classList.contains("qbank-nav-folded");
+      const btn = document.getElementById("sidebar-fold-btn");
+      if (!btn) return;
+      btn.setAttribute("aria-label", folded ? "Expand sidebar" : "Collapse sidebar");
+      btn.title = folded ? "Expand sidebar" : "Collapse sidebar";
+      btn.innerHTML = `<i class="fa-solid fa-${folded ? "angles-right" : "angles-left"}" aria-hidden="true"></i>`;
+    };
+    const updateSubmenuToggle = () => {
+      const collapsed = document.body.classList.contains("pf-subnav-collapsed");
+      const btn = document.getElementById("performance-subnav-toggle");
+      if (btn) btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    };
+
+    // Browsing mode hides the workspace shell while the bank card browser is
+    // on screen. Cleared as soon as a bank is opened (Welcome workspace).
+    window.setCqBrowsingMode = function(active) {
+      document.body.classList.toggle('cq-browsing-mode', !!active);
+      try { window.dispatchEvent(new Event('resize')); } catch (_) {}
+    };
+
+    window.toggleSidebarFold = function(force) {
+      const folded = typeof force === "boolean" ? force : !document.body.classList.contains("qbank-nav-folded");
+      document.body.classList.toggle("qbank-nav-folded", folded);
+      try { localStorage.setItem("cq_sidebar_folded", folded ? "1" : "0"); } catch (_) {}
+      updateFoldButton();
+      // Let charts / absolute panels settle into the new content width.
+      try { window.dispatchEvent(new Event("resize")); } catch (_) {}
+    };
+
+    window.togglePerformanceSubnav = function(force) {
+      const collapsed = typeof force === "boolean" ? force : !document.body.classList.contains("pf-subnav-collapsed");
+      document.body.classList.toggle("pf-subnav-collapsed", collapsed);
+      try { localStorage.setItem("cq_perf_subnav_collapsed", collapsed ? "1" : "0"); } catch (_) {}
+      updateSubmenuToggle();
+    };
+
+    try {
+      if (localStorage.getItem("cq_sidebar_folded") === "1") document.body.classList.add("qbank-nav-folded");
+      if (localStorage.getItem("cq_perf_subnav_collapsed") === "1") document.body.classList.add("pf-subnav-collapsed");
+    } catch (_) {}
+
+    // Tooltips keep the folded icon-only rail usable.
+    document.querySelectorAll('#app-wrapper aside nav a[data-path]').forEach(a => {
+      const label = a.querySelector("span");
+      if (label && !a.getAttribute("title")) a.setAttribute("title", label.textContent.trim());
+    });
+    updateFoldButton();
+    updateSubmenuToggle();
+  })();
 
   document.addEventListener("click", (event) => {
     if (event.target && event.target.closest && event.target.closest("aside nav a[data-path]")) {
@@ -122,7 +176,7 @@
     area.innerHTML = `
       <div class="qbc-page">
         <div class="qbc-top">
-          <button type="button" class="qbc-back" onclick="window.openQBank()"><i data-lucide="arrow-left" aria-hidden="true"></i> Back to home</button>
+          <button type="button" class="qbc-back" onclick="window.qbankBankHome()"><i data-lucide="arrow-left" aria-hidden="true"></i> Back to home</button>
           <span class="qbc-kicker">QBank notes</span>
         </div>
         <div class="qbc-heading">
@@ -203,16 +257,60 @@
     })).catch(() => {});
   }
 
+  function qbankIsFullPayloadItem(q) {
+    if (!q || typeof q !== "object") return false;
+    if (typeof q.text === "string" && q.text.length > 0) return true;
+    const d = q.data;
+    if (d && (Array.isArray(d.options) || typeof d.explanation === "string" || d.correctIndices !== undefined)) return true;
+    return false;
+  }
+
+  function qbankToIndexOnly(questions) {
+    if (!Array.isArray(questions)) return [];
+    const fields = [
+      "objective", "subject", "subcategory", "organSystem", "organ_system",
+      "clinicalSpecialty", "subTopic", "subtopic", "sub_topic",
+      "chapter", "part", "topic", "taxonomyPath", "tags", "retired", "archived", "multi", "createdAt"
+    ];
+    return questions.filter(q => q && q.id).map(q => {
+      const src = (q.data && typeof q.data === "object") ? q.data : {};
+      const data = {};
+      for (const k of fields) {
+        if (src[k] !== undefined) data[k] = src[k];
+      }
+      return { id: q.id, data };
+    });
+  }
+
+  async function deleteCachedQBank(id) {
+    try {
+      const db = await openQBankDB();
+      await new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        const req = tx.objectStore(STORE_NAME).delete(id);
+        req.onsuccess = () => resolve();
+        req.onerror = () => resolve();
+      });
+    } catch (_) {}
+  }
+
   async function getCachedQBank(id) {
     try {
       const db = await openQBankDB();
-      return new Promise((resolve, reject) => {
+      const rec = await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, "readonly");
         const store = tx.objectStore(STORE_NAME);
         const req = store.get(id);
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
+      if (!rec) return null;
+      const sample = Array.isArray(rec.questions) && rec.questions[0];
+      if (!rec.indexOnly || (sample && qbankIsFullPayloadItem(sample))) {
+        await deleteCachedQBank(id);
+        return null;
+      }
+      return rec;
     } catch(e) { return null; }
   }
   window.getCachedQBank = getCachedQBank;
@@ -222,10 +320,16 @@
   async function setCachedQBank(id, data) {
     try {
       const db = await openQBankDB();
+      const indexOnlyQuestions = qbankToIndexOnly(data && data.questions);
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, "readwrite");
         const store = tx.objectStore(STORE_NAME);
-        const req = store.put({ id, ...data });
+        const req = store.put({
+          id,
+          updatedAt: Number(data && data.updatedAt) || 0,
+          indexOnly: true,
+          questions: indexOnlyQuestions
+        });
         req.onsuccess = () => resolve();
         req.onerror = () => reject(req.error);
       });
@@ -317,25 +421,23 @@
   });
 
   const pendingApiGets = new Map();
-  // On-demand answers (memory only, never persisted): stems ship in bulk,
-  // correctIndices/explanation are fetched per block via get_answers (max 50
-  // ids/call, server-throttled). Bulk scrape becomes thousands of calls.
+  // On-demand encrypted answers (memory only, never persisted, max 40/call).
   window.qbankAnswerCache = window.qbankAnswerCache || {};
   window.ensureQBankAnswers = async function(qbankId, ids) {
     if (!qbankId || !Array.isArray(ids) || ids.length === 0) return {};
     if (!window.qbankAnswerCache[qbankId]) window.qbankAnswerCache[qbankId] = {};
     const cache = window.qbankAnswerCache[qbankId];
     const missing = [...new Set(ids)].filter(id => !cache[id]);
-    for (let i = 0; i < missing.length; i += 50) {
-      const batch = missing.slice(i, i + 50);
+    for (let i = 0; i < missing.length; i += 40) {
+      const batch = missing.slice(i, i + 40);
       try {
-        const res = await apiGet("get_answers", { qbankId, ids: batch.join(",") });
-        const ans = (res && res.answers) || {};
+        const ans = window.qbankFetchEncryptedAnswers
+          ? await window.qbankFetchEncryptedAnswers(qbankId, batch)
+          : ((await apiGet("get_answers", { qbankId, ids: batch.join(",") })) || {}).answers || {};
         for (const [qid, a] of Object.entries(ans)) cache[qid] = a;
-        // Mark unfound so we don't refetch every render.
         for (const qid of batch) if (!cache[qid]) cache[qid] = {};
       } catch (e) {
-        console.warn("get_answers failed", e);
+        console.warn("get_answers_batch failed", e);
         break;
       }
     }
@@ -382,16 +484,6 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "API error");
-      if (data.encryptedQuestions) {
-        try {
-            const bid = params.qbankId || params.qbankid || null;
-            if (!bid) throw new Error("Missing qbankId for decrypt");
-            const jsonStr = await window.decryptQBankPayload(data.encryptedQuestions, bid);
-            data.questions = JSON.parse(jsonStr);
-        } catch(e) {
-            console.error("DRM decryption failed", e);
-        }
-      }
       return data;
     })();
     
@@ -1193,6 +1285,231 @@
     });
   };
 
+  window.qbankOpenCheckout = async function(bankId) {
+    ensureRaStyles();
+    const old = document.getElementById("qb-checkout-modal");
+    if (old) old.remove();
+
+    const list = (Array.isArray(cachedCategories) && cachedCategories.length)
+      ? cachedCategories
+      : (Array.isArray(qbanks) ? qbanks : []);
+    const q = list.find(x => x && x.id === bankId);
+    if (!q) {
+      alert("Module not found. Please refresh and try again.");
+      return;
+    }
+
+    const esc = (s) => window.escapeHtml ? window.escapeHtml(s) : String(s == null ? "" : s);
+    const isMod = q.bankType === "module_academic" || q.bankType === "module_clinical";
+    const kindText = q.bankType === "module_clinical"
+      ? "Clinical module"
+      : q.bankType === "module_academic"
+        ? "Academic module"
+        : "License exam";
+    const priceText = q.priceLabel || (q.accessTier === "paid" ? "Paid" : "Free");
+    const parsePrice = (lbl) => {
+      const raw = String(lbl || "").trim();
+      const m = raw.match(/(\d+(?:\.\d{1,2})?)/);
+      if (!m) return null;
+      const amount = Number(m[1]);
+      if (!Number.isFinite(amount) || amount <= 0) return null;
+      if (/\begp\b|ج\.م|جنيه/i.test(raw)) return { amount, currency: "EGP" };
+      if (/\$|\busd\b/i.test(raw)) return { amount, currency: "USD" };
+      return null;
+    };
+    const parsedPrice = parsePrice(q.priceLabel);
+    const cached = cachedQBanks[q.id];
+    const qCount = cached && Array.isArray(cached.questions) ? cached.questions.length : 0;
+    const fallbackBg = isMod
+      ? "background:linear-gradient(135deg,#007a7a,#00a8a8)"
+      : "background:linear-gradient(135deg,#0a3d4a,#1b5e86)";
+    const thumb = q.coverUrl
+      ? `<img src="${esc(q.coverUrl)}" alt="${esc(q.name)}">`
+      : `<div class="qbc-thumb-fallback" style="${fallbackBg}"><i data-lucide="${isMod ? "book-open" : "graduation-cap"}"></i></div>`;
+
+    const ov = document.createElement("div");
+    ov.id = "qb-checkout-modal";
+    ov.innerHTML = `
+      <div class="qbc-box" role="dialog" aria-modal="true" aria-labelledby="qbc-title">
+        <div class="qbc-head">
+          <div class="qbc-item">
+            <div class="qbc-thumb">${thumb}</div>
+            <div>
+              <span class="qbc-badge">${esc(kindText)}</span>
+              <h3 class="qbc-title" id="qbc-title">${esc(q.name || "Question Bank")}</h3>
+              <div class="qbc-sub">${qCount ? `${qCount.toLocaleString()} questions · ` : ""}Full access unlock</div>
+            </div>
+          </div>
+          <button type="button" class="ra-close qbc-close" aria-label="Close">×</button>
+        </div>
+
+        <div class="qbc-summary">
+          <div class="qbc-row"><span>Module / Bank</span><b>${esc(q.name || "")}</b></div>
+          <div class="qbc-row"><span>Access</span><span>Instant unlock on activation</span></div>
+          <div class="qbc-row qbc-total"><span>Total</span><b>${esc(priceText)}</b></div>
+        </div>
+
+        <div id="qbc-body">
+          <div class="qbc-loading">Checking checkout options…</div>
+        </div>
+
+        <div class="qbc-foot">
+          <button type="button" class="qbc-link" id="qbc-to-license"><i data-lucide="key-round" style="width:14px;height:14px;"></i> Have a license code? Enter license</button>
+          <button type="button" class="btn-dark-pill qbc-cancel">Cancel</button>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+    document.body.style.overflow = "hidden";
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+
+    const close = () => { ov.remove(); document.body.style.overflow = ""; };
+    ov.querySelector(".qbc-close").addEventListener("click", close);
+    ov.querySelector(".qbc-cancel").addEventListener("click", close);
+    ov.addEventListener("mousedown", e => { if (e.target === ov) close(); });
+    ov.querySelector("#qbc-to-license").addEventListener("click", () => {
+      close();
+      window.qbankEnterLicense(q.id, q.name);
+    });
+
+    const bodyEl = ov.querySelector("#qbc-body");
+    let quote = null;
+    try {
+      quote = window.fetchKashierQuote
+        ? await window.fetchKashierQuote()
+        : await fetch("/api/kashier?action=quote").then(r => r.ok ? r.json() : null).catch(() => null);
+    } catch (_) {}
+    if (!document.getElementById("qb-checkout-modal")) return;
+
+    const onlineReady = !!(quote && quote.configured && parsedPrice);
+    if (onlineReady) {
+      bodyEl.innerHTML = `
+        <div class="qbc-online">
+          <button type="button" id="qbc-pay-btn" class="qb-btn qb-btn-primary" style="min-height:48px;font-size:14.5px;">
+            <i data-lucide="credit-card" style="width:17px;height:17px;"></i>
+            <span>Pay ${esc(priceText)} · Checkout</span>
+          </button>
+          <div class="qbc-secure"><i data-lucide="shield-check" style="width:14px;height:14px;"></i> Secure checkout via Kashier (Cards &amp; Mobile Wallets)</div>
+          <div class="ra-status" id="qbc-status"></div>
+        </div>`;
+      if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+      const payBtn = bodyEl.querySelector("#qbc-pay-btn");
+      const statusEl = bodyEl.querySelector("#qbc-status");
+      payBtn.addEventListener("click", async () => {
+        statusEl.textContent = "";
+        const user = window.firebase && firebase.auth && firebase.auth().currentUser;
+        if (!user) { statusEl.textContent = "Please sign in first."; return; }
+        payBtn.disabled = true;
+        const origHtml = payBtn.innerHTML;
+        payBtn.textContent = "Opening checkout…";
+        try {
+          const token = await user.getIdToken();
+          const res = await fetch("/api/kashier", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+            body: JSON.stringify({ action: "create_qbank_session", qbankId: q.id }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.url) throw new Error(data.error || "Could not start checkout.");
+          window.location.href = data.url;
+        } catch (err) {
+          statusEl.textContent = (err && err.message) || "Checkout failed. Please try again.";
+          payBtn.disabled = false;
+          payBtn.innerHTML = origHtml;
+          if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+        }
+      });
+      return;
+    }
+
+    // Fallback when online card checkout isn't active yet or price isn't numeric:
+    // direct in-popup order request backed by /api/support.
+    bodyEl.innerHTML = `
+      <div class="qbc-manual">
+        <label class="ra-label" style="margin-bottom:6px;">Payment method</label>
+        <div class="qbc-methods">
+          <label class="qbc-method"><input type="radio" name="qbc-method" value="Vodafone Cash / Wallet" checked><span>Vodafone Cash / Wallet</span></label>
+          <label class="qbc-method"><input type="radio" name="qbc-method" value="InstaPay"><span>InstaPay</span></label>
+          <label class="qbc-method"><input type="radio" name="qbc-method" value="Card / Bank Transfer"><span>Card / Bank Transfer</span></label>
+        </div>
+        <label class="ra-label" style="margin-top:12px;margin-bottom:6px;">Phone / WhatsApp or note (optional)</label>
+        <input id="qbc-note" class="login-input" placeholder="e.g. +20 10… or preferred contact" maxlength="200">
+        <div class="ra-status" id="qbc-status"></div>
+        <button type="button" id="qbc-order-btn" class="qb-btn qb-btn-primary" style="margin-top:10px;min-height:46px;">
+          <i data-lucide="shopping-bag" style="width:16px;height:16px;"></i>
+          <span>Complete Purchase${q.priceLabel ? ` · ${esc(q.priceLabel)}` : ""}</span>
+        </button>
+      </div>`;
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+
+    const orderBtn = bodyEl.querySelector("#qbc-order-btn");
+    const statusEl = bodyEl.querySelector("#qbc-status");
+    orderBtn.addEventListener("click", async () => {
+      statusEl.textContent = "";
+      const user = window.firebase && firebase.auth && firebase.auth().currentUser;
+      if (!user) { statusEl.textContent = "Please sign in first."; return; }
+      const methodEl = bodyEl.querySelector('input[name="qbc-method"]:checked');
+      const method = methodEl ? methodEl.value : "Vodafone Cash / Wallet";
+      const note = (bodyEl.querySelector("#qbc-note").value || "").trim();
+      orderBtn.disabled = true;
+      orderBtn.textContent = "Submitting order…";
+      try {
+        const token = await user.getIdToken();
+        const subject = `Purchase: ${q.name || q.id}${q.priceLabel ? ` (${q.priceLabel})` : ""}`.slice(0, 140);
+        const message = [
+          `Module/Bank: ${q.name || q.id} (${q.id})`,
+          `Price: ${priceText}`,
+          `Payment method: ${method}`,
+          note ? `Contact / Note: ${note}` : "",
+          "Please send payment instructions / activate access on my account.",
+        ].filter(Boolean).join("\n");
+        const res = await fetch("/api/support", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          body: JSON.stringify({ action: "create", category: "payment", subject, message }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+        bodyEl.innerHTML = `
+          <div class="qbc-done">
+            <div class="qbc-done-icon"><i data-lucide="check-circle-2"></i></div>
+            <div class="qbc-done-title">Order placed!</div>
+            <div class="qbc-done-sub">We opened a payment ticket for <b>${esc(q.name || "")}</b> via <b>${esc(method)}</b>. Check Support for payment steps and instant activation.</div>
+            <button type="button" class="qb-btn qb-btn-primary" id="qbc-open-support" style="margin-top:12px;">Open Support Chat</button>
+          </div>`;
+        if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+        const supBtn = bodyEl.querySelector("#qbc-open-support");
+        if (supBtn) {
+          supBtn.addEventListener("click", () => {
+            close();
+            if (typeof window.toggleSupportPanel === "function") window.toggleSupportPanel();
+          });
+        }
+      } catch (err) {
+        statusEl.textContent = (err && err.message) || "Could not submit order. Please try again.";
+        orderBtn.disabled = false;
+        orderBtn.innerHTML = `<i data-lucide="shopping-bag" style="width:16px;height:16px;"></i><span>Complete Purchase${q.priceLabel ? ` · ${esc(q.priceLabel)}` : ""}</span>`;
+        if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+      }
+    });
+  };
+
+  // Handle Kashier redirect after buying a single module/bank
+  (function handleQbankBuyReturn() {
+    try {
+      const h = String(window.location.hash || "");
+      const m = h.match(/qbank_bought=([^&]+)/);
+      if (!m) return;
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+      const refresh = async () => {
+        try { if (window.bootstrapAccess) await window.bootstrapAccess(true); } catch (_) {}
+        if (typeof window.openQBankSelection === "function") await window.openQBankSelection();
+        alert("Purchase complete — your module is now unlocked!");
+      };
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", refresh);
+      else setTimeout(refresh, 400);
+    } catch (_) {}
+  })();
+
   window.qbankRequestAccess = function(bankId, bankName) {
     // Styled modal (native prompt() can be suppressed by extensions/embeds)
     ensureRaStyles();
@@ -1291,6 +1608,44 @@
   body.app-light-mode .ra-title { color: #0a3d4a; }
   body.app-light-mode .ra-sub { color: #6b7f88; }
   body.app-light-mode .ra-box textarea { background: #fff; border-color: #dbe3e7; color: #0a3d4a; }
+
+  #qb-checkout-modal { position: fixed; inset: 0; z-index: 999999; background: rgba(6,25,31,0.72);
+    backdrop-filter: blur(5px); display: flex; align-items: center; justify-content: center; padding: 20px;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+  .qbc-box { width: min(460px, 100%); background: #fff; color: #0F172A; border: 1px solid #E2E8F0;
+    border-radius: 18px; padding: 22px; box-shadow: 0 32px 80px -24px rgba(15,23,42,0.45); display: flex; flex-direction: column; gap: 16px; }
+  .qbc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .qbc-item { display: flex; gap: 12px; align-items: center; min-width: 0; }
+  .qbc-thumb { width: 64px; height: 48px; border-radius: 10px; overflow: hidden; background: #E2E8F0; flex: 0 0 auto; position: relative; }
+  .qbc-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .qbc-thumb-fallback { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: #fff; }
+  .qbc-badge { display: inline-block; font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase;
+    color: #007a7a; background: #e6f2f2; padding: 2px 8px; border-radius: 999px; margin-bottom: 4px; }
+  .qbc-title { margin: 0; font-size: 16px; font-weight: 800; color: #0F172A; line-height: 1.3; }
+  .qbc-sub { font-size: 12px; color: #64748B; margin-top: 2px; }
+  .qbc-summary { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .qbc-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; color: #475569; }
+  .qbc-row b { color: #0F172A; font-weight: 700; text-align: right; }
+  .qbc-row.qbc-total { padding-top: 8px; border-top: 1px solid #E2E8F0; font-size: 14.5px; font-weight: 800; color: #0F172A; }
+  .qbc-row.qbc-total b { font-size: 16px; color: #007a7a; }
+  .qbc-loading { text-align: center; padding: 14px 0; font-size: 13px; color: #64748B; }
+  .qbc-secure { margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 11.5px; color: #64748B; }
+  .qbc-methods { display: grid; grid-template-columns: 1fr; gap: 6px; }
+  .qbc-method { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid #E2E8F0; border-radius: 10px;
+    font-size: 13px; font-weight: 600; color: #0F172A; cursor: pointer; background: #fff; }
+  .qbc-method:has(input:checked) { border-color: #007a7a; background: #f0fafa; color: #007a7a; }
+  .qbc-method input { accent-color: #007a7a; width: 15px; height: 15px; margin: 0; }
+  .qbc-manual .login-input { width: 100%; box-sizing: border-box; background: #fff; color: #0F172A; border: 1px solid #CBD5E1; border-radius: 10px; padding: 9px 12px; font-size: 13px; }
+  .qbc-manual .ra-label { color: #007a7a; }
+  .qbc-done { text-align: center; padding: 8px 4px; }
+  .qbc-done-icon { color: #10b981; display: flex; justify-content: center; margin-bottom: 6px; }
+  .qbc-done-icon svg { width: 38px; height: 38px; }
+  .qbc-done-title { font-size: 16px; font-weight: 800; color: #0F172A; }
+  .qbc-done-sub { font-size: 13px; color: #475569; margin-top: 4px; line-height: 1.5; }
+  .qbc-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-top: 8px; border-top: 1px solid #F1F5F9; flex-wrap: wrap; }
+  .qbc-link { background: transparent; border: none; color: #007a7a; font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 4px 0; }
+  .qbc-link:hover { text-decoration: underline; }
+  .qbc-box .qbc-cancel { color: #475569; border-color: #CBD5E1; background: #F8FAFC; }
   `;
 
   function ensureRaStyles() {
@@ -1319,6 +1674,8 @@
       // while the dashboard loads (module state + persisted selection).
       window.db.selectedQBankId = qbankId;
       currentQBankId = qbankId;
+      // Leaving the card browser: bring back the sidebar + Welcome workspace.
+      if (window.setCqBrowsingMode) window.setCqBrowsingMode(false);
       window.qbankCurrentSubjectStats = null;
       nextNavToken();
       try {
@@ -1335,7 +1692,231 @@
       await window.openQBank();
   };
 
+  // --- Default home: bank / module selection dashboard ---
+  // The app opens here. The old per-bank subject dashboard (openQBank) stays
+  // available for internal flows, but "Home" now shows this bank chooser.
+  window.qbankBankHome = async function () {
+    if (window.setCqBrowsingMode) window.setCqBrowsingMode(true);
+    // The browsing home uses the QBank Shop screen itself, so "Home" and
+    // "My banks" are visually identical: library first, then banks to buy.
+    if (window.openQBankSelection) {
+      if (window.hideAllMainViews) window.hideAllMainViews();
+      const view = document.getElementById("qbank-home-view");
+      if (view) view.style.display = "flex";
+      const modal = document.getElementById("qbank-modal");
+      if (modal) modal.style.display = "none";
+      try {
+        await window.openQBankSelection();
+      } catch (_) {}
+      if (window.setQBankNav) window.setQBankNav("home");
+      return;
+    }
+    const myNav = nextNavToken();
+    if (window.setQBankNav) window.setQBankNav("home");
+    if (window.toggleQBankNav) window.toggleQBankNav(false);
+    if (window.hideAllMainViews) window.hideAllMainViews();
+    const view = document.getElementById("qbank-home-view");
+    if (view) view.style.display = "flex";
+    const modal = document.getElementById("qbank-modal");
+    if (modal) modal.style.display = "none";
+    const area = document.getElementById("qbank-home-content");
+    if (!area) { if (window.hideGlobalLoader) window.hideGlobalLoader(); return; }
+
+    area.innerHTML = `<div style="padding:48px 24px;text-align:center;color:#64748B;font:500 13px Inter,sans-serif;">Loading banks…</div>`;
+
+    try {
+      await window.preloadQBank();
+      if (navStale(myNav)) return;
+      try { await window.bootstrapAccess(true); } catch (_) { try { await window.bootstrapAccess(); } catch (_) {} }
+      if (navStale(myNav)) return;
+
+      const allBanks = (cachedCategories || []).filter(q => q && q.kind !== "exam_prep");
+      const acc = (window.db && window.db.access) || null;
+      const allowed = acc ? new Set([...(acc.mainIds || []), ...(acc.prepIds || []), ...(acc.grants || [])]) : null;
+      const isOwned = (q) => !allowed || allowed.has(q.id);
+      const tabOf = (q) => q.bankType === "module_clinical" ? "clinical" : q.bankType === "module_academic" ? "academic" : "license";
+      const esc = (s) => window.escapeHtml ? window.escapeHtml(s) : String(s == null ? "" : s);
+      const st = window.__cqhState || (window.__cqhState = { tab: "clinical", archived: false, retired: false });
+      const tabs = [["clinical", "Clinical Module"], ["academic", "Academic Modules"], ["license", "License"]];
+
+      function statsOf(q) {
+        const cache = cachedQBanks[q.id];
+        const qs = cache && Array.isArray(cache.questions) ? cache.questions : null;
+        const declared = Number(q.questionCount) || 0;
+        const total = qs ? qs.length : (declared > 0 ? declared : null);
+        const progress = (cache && cache.progress) || null;
+        let used = 0;
+        if (progress) {
+          Object.keys(progress).forEach(id => {
+            const p = progress[id];
+            if (p && (p.correct !== undefined || p.answered || p.seen)) used++;
+          });
+        }
+        return { total, used, pct: total && total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0 };
+      }
+
+      function cardHtml(q) {
+        const owned = isOwned(q);
+        const s = statsOf(q);
+        const bankCount = Array.isArray(q.resources) && q.resources.length ? q.resources.length : 1;
+        const pct = s.pct;
+        const ring = `background:conic-gradient(${owned ? "#ffffff" : "#0e7c86"} ${pct * 3.6}deg, ${owned ? "rgba(255,255,255,.24)" : "#e2e8f0"} 0)`;
+        // Choosing a card enters the bank's Welcome workspace (with sidebar).
+        // Test creation stays available there via Create test.
+        const click = owned
+          ? `window.selectQBank('${cqJsArg(q.id)}')`
+          : `window.qbankEnterLicense('${cqJsArg(q.id)}','${cqJsArg(q.name || q.id)}')`;
+        const label = owned ? "Open bank" : "Get access";
+        return `
+          <article class="cqh-card ${owned ? "is-owned" : "is-locked"}" role="button" tabindex="0"
+                   onclick="${click}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();${click}}"
+                   aria-label="${esc(q.name || q.id)}">
+            <div class="cqh-card-top">
+              <div class="cqh-card-name">${esc(q.name || q.id)}</div>
+              <div class="cqh-ring" style="${ring}"><span>${pct}%<small>Used</small></span></div>
+            </div>
+            <div class="cqh-card-stats">
+              <span>Total Questions: <b>${s.total == null ? "—" : s.total.toLocaleString()}</b></span>
+              <span>Used Questions: <b>${s.used.toLocaleString()}</b></span>
+              <span>Question Banks: <b>${bankCount}</b></span>
+            </div>
+            <span class="cqh-card-cta">${label} <i aria-hidden="true">→</i></span>
+          </article>`;
+      }
+
+      const isArchived = (q) => !!(q.archived || q.isArchived || q.status === "archived");
+      const isRetired = (q) => !!(q.retired || q.isRetired || q.status === "retired");
+      const visible = allBanks.filter(q => {
+        if (st.archived && !isArchived(q)) return false;
+        if (st.retired && !isRetired(q)) return false;
+        return tabOf(q) === st.tab;
+      }).sort((a, b) => {
+        const ao = isOwned(a) ? 1 : 0, bo = isOwned(b) ? 1 : 0;
+        if (ao !== bo) return bo - ao;
+        return String(a.name || "").localeCompare(String(b.name || ""));
+      });
+
+      const tabHtml = tabs.map(([key, label]) => {
+        const count = allBanks.filter(q => tabOf(q) === key).length;
+        return `<button type="button" class="cqh-tab ${st.tab === key ? "is-on" : ""}" onclick="window.cqhSetTab('${key}')">${label}<span>${count}</span></button>`;
+      }).join("");
+
+      const paid = window.qbankPaidActive && window.qbankPaidActive();
+
+      const css = `
+        .cqh-page{--ink:#0a3d4a;--muted:#6b7f88;--line:#dbe3e7;--teal:#0e7c86;--teal-dark:#0a5a63;
+          min-height:calc(100vh - 60px);padding:0 0 70px;background:#f4f6f8;color:var(--ink);
+          font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;box-sizing:border-box}
+        .cqh-page *,.cqh-page *::before,.cqh-page *::after{box-sizing:border-box}
+        .cqh-topbar{height:52px;background:var(--teal);color:#fff;display:flex;align-items:center;justify-content:flex-end;gap:14px;padding:0 26px;flex-wrap:wrap}
+        .cqh-controls{display:flex;align-items:center;gap:20px;flex-wrap:wrap;font-size:13px;font-weight:600}
+        .cqh-toggle{display:inline-flex;align-items:center;gap:9px;cursor:pointer;user-select:none}
+        .cqh-switch{width:38px;height:20px;border-radius:999px;background:rgba(255,255,255,.38);position:relative;transition:background .2s}
+        .cqh-switch::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .2s}
+        .cqh-toggle input{position:absolute;opacity:0;width:0;height:0}
+        .cqh-toggle input:checked + .cqh-switch{background:#a9e4e7}
+        .cqh-toggle input:checked + .cqh-switch::after{transform:translateX(18px)}
+        .cqh-main{max-width:1360px;margin:0 auto;padding:22px 26px}
+        .cqh-tabs{display:flex;justify-content:center;gap:10px;background:#fff;border:1px solid #e5e9ef;border-radius:14px;padding:12px;box-shadow:0 1px 3px rgba(16,24,40,.05);flex-wrap:wrap}
+        .cqh-tab{min-width:120px;min-height:38px;padding:0 18px;border:1px solid #cbd7e6;border-radius:999px;background:#fff;color:#334e59;font:700 13px/1 Inter,sans-serif;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:all .18s}
+        .cqh-tab span{background:#eef2f7;color:#6b7f88;border-radius:999px;padding:2px 7px;font-size:11px}
+        .cqh-tab:hover{border-color:var(--teal);color:var(--teal)}
+        .cqh-tab.is-on{background:var(--teal);border-color:var(--teal);color:#fff}
+        .cqh-tab.is-on span{background:rgba(255,255,255,.22);color:#fff}
+        .cqh-cards{display:flex;gap:16px;flex-wrap:wrap;margin:20px 0 30px}
+        .cqh-card{position:relative;overflow:hidden;flex:1 1 220px;min-width:210px;max-width:272px;min-height:152px;padding:18px;border-radius:14px;border:1px solid #dbe3ec;background:linear-gradient(160deg,#fff 0%,#f4f8f9 100%);box-shadow:0 2px 8px rgba(16,24,40,.06);cursor:pointer;display:flex;flex-direction:column;gap:10px;transition:transform .2s cubic-bezier(.22,1,.36,1),box-shadow .2s,border-color .2s}
+        .cqh-card:hover{transform:translateY(-3px);box-shadow:0 14px 30px rgba(16,24,40,.14)}
+        .cqh-card.is-owned{
+          color:#fff;border-color:transparent;
+          background:
+            radial-gradient(120% 120% at 100% 0%,rgba(255,255,255,.20) 0%,rgba(255,255,255,0) 46%),
+            linear-gradient(135deg,#12a0a9 0%,#0e7c86 46%,#0a4c57 100%);
+          box-shadow:0 5px 16px rgba(10,76,87,.22)
+        }
+        .cqh-card.is-owned:nth-child(3n+2){background:radial-gradient(120% 120% at 100% 0%,rgba(255,255,255,.20) 0%,rgba(255,255,255,0) 46%),linear-gradient(135deg,#15adb6 0%,#0b7480 45%,#083f52 100%)}
+        .cqh-card.is-owned:nth-child(3n+3){background:radial-gradient(120% 120% at 100% 0%,rgba(255,255,255,.18) 0%,rgba(255,255,255,0) 46%),linear-gradient(135deg,#0f97a8 0%,#0a6276 48%,#072f45 100%)}
+        .cqh-card.is-owned::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:linear-gradient(90deg,rgba(255,255,255,.85),rgba(255,255,255,.04));opacity:.8;pointer-events:none}
+        .cqh-card.is-owned::after{content:"";position:absolute;width:160px;height:160px;right:-64px;bottom:-96px;border-radius:50%;background:radial-gradient(circle,rgba(152,240,251,.32),transparent 70%);pointer-events:none;opacity:.75;transition:transform .4s cubic-bezier(.22,1,.36,1),opacity .4s}
+        .cqh-card.is-owned:hover{border-color:rgba(255,255,255,.4);box-shadow:0 18px 38px rgba(10,76,87,.34)}
+        .cqh-card.is-owned:hover::after{transform:scale(1.4);opacity:1}
+        .cqh-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+        .cqh-card-name{font-size:19px;font-weight:800;letter-spacing:-.02em;line-height:1.2}
+        .cqh-ring{width:54px;height:54px;border-radius:50%;flex-shrink:0;display:grid;place-items:center;position:relative}
+        .cqh-ring::before{content:"";position:absolute;inset:5px;border-radius:50%;background:${"var(--card-bg,#fff)"}}
+        .cqh-card.is-owned .cqh-ring::before{background:radial-gradient(circle at 35% 25%,#0c6a73,#083f4a)}
+        .cqh-ring span{position:relative;font-size:12px;font-weight:800;text-align:center;line-height:1.15}
+        .cqh-ring small{display:block;font-size:8px;font-weight:700;opacity:.75;letter-spacing:.06em;text-transform:uppercase}
+        .cqh-card-stats{display:flex;flex-direction:column;gap:3px;font-size:12px;line-height:1.5;color:#475569}
+        .cqh-card.is-owned .cqh-card-stats{color:rgba(255,255,255,.9)}
+        .cqh-card-stats b{font-weight:700;color:var(--ink)}
+        .cqh-card.is-owned .cqh-card-stats b{color:#fff}
+        .cqh-card-cta{margin-top:auto;font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--teal);display:inline-flex;align-items:center;gap:6px}
+        .cqh-card.is-owned .cqh-card-cta{color:#fff;opacity:.9}
+        .cqh-card-cta i{transition:transform .2s}
+        .cqh-card:hover .cqh-card-cta i{transform:translateX(4px)}
+        .cqh-section{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:8px}
+        .cqh-section h2{margin:0;font-size:30px;letter-spacing:-.03em;font-weight:800;color:var(--ink)}
+        .cqh-section p{margin:5px 0 0;font-size:13px;color:var(--muted)}
+        .cqh-community{display:flex;gap:10px;flex-wrap:wrap}
+        .cqh-community button{min-height:38px;padding:0 14px;border:none;border-radius:8px;background:var(--teal);color:#fff;font:700 12px/1 Inter,sans-serif;cursor:pointer;display:inline-flex;align-items:center;gap:7px}
+        .cqh-community button:hover{background:var(--teal-dark)}
+        .cqh-sub{margin:0 0 16px;font-size:13px;color:var(--muted)}
+        .cqh-sub b{color:var(--ink)}
+        .cqh-empty{padding:36px;text-align:center;background:#fff;border:1px dashed #cbd5e1;border-radius:14px;color:var(--muted);font-size:13px}
+        @media (max-width:720px){.cqh-topbar{padding:10px 16px}.cqh-main{padding:16px}.cqh-card{max-width:none}.cqh-section h2{font-size:24px}}
+        html.dark .cqh-page{--ink:#eaf2f4;--muted:#9fb3b8;--line:#1f2e33;background:#0b1416;color:#eaf2f4}
+        html.dark .cqh-tabs,html.dark .cqh-empty{background:#10191c;border-color:#1f2e33}
+        html.dark .cqh-card:not(.is-owned){background:linear-gradient(160deg,#10191c 0%,#0c1619 100%);border-color:#1f2e33}
+        html.dark .cqh-card.is-owned{border-color:transparent;background:radial-gradient(120% 120% at 100% 0%,rgba(255,255,255,.14) 0%,rgba(255,255,255,0) 46%),linear-gradient(135deg,#0d7e89 0%,#0a5a66 48%,#06323e 100%)}
+        html.dark .cqh-card.is-owned:nth-child(3n+2){background:radial-gradient(120% 120% at 100% 0%,rgba(255,255,255,.14) 0%,rgba(255,255,255,0) 46%),linear-gradient(135deg,#0d8994 0%,#095c6e 48%,#062c3e 100%)}
+        html.dark .cqh-card.is-owned:nth-child(3n+3){background:radial-gradient(120% 120% at 100% 0%,rgba(255,255,255,.12) 0%,rgba(255,255,255,0) 46%),linear-gradient(135deg,#0b7587 0%,#085265 48%,#052538 100%)}
+        html.dark .cqh-section h2,html.dark .cqh-card-stats b,html.dark .cqh-sub b{color:#eaf2f4}
+        html.dark .cqh-card-stats{color:#9fb3b8}
+      `;
+
+      const cardsHtml = visible.length
+        ? visible.map(cardHtml).join("")
+        : `<div class="cqh-empty">No banks in this category yet. New modules appear here once published.</div>`;
+
+      area.innerHTML = `
+        <div class="cqh-page">
+          <style>${css}</style>
+          <div class="cqh-topbar">
+            <div class="cqh-controls">
+              <label class="cqh-toggle"><input type="checkbox" ${st.archived ? "checked" : ""} onchange="window.cqhToggle('archived',this.checked)"><span class="cqh-switch"></span>Archived QBanks</label>
+              <label class="cqh-toggle"><input type="checkbox" ${st.retired ? "checked" : ""} onchange="window.cqhToggle('retired',this.checked)"><span class="cqh-switch"></span>Retired Forms</label>
+            </div>
+          </div>
+          <div class="cqh-main">
+            <div class="cqh-tabs" role="tablist">${tabHtml}</div>
+            <div class="cqh-cards">${cardsHtml}</div>
+            <div class="cqh-section">
+              <div>
+                <h2>Question Banks</h2>
+                <p>Everything you can practise, in one place.</p>
+              </div>
+              <div class="cqh-community">
+                <button type="button" onclick="window.openTelegramInvite && window.openTelegramInvite()">✈ Join our group</button>
+                <button type="button" onclick="window.openTelegramInvite && window.openTelegramInvite()">✈ Join our channel</button>
+              </div>
+            </div>
+            <p class="cqh-sub">You are currently on subscription (<b>${paid ? "Unlimited" : "Free"}</b>)</p>
+          </div>
+        </div>`;
+
+      window.cqhSetTab = function (tab) { window.__cqhState.tab = tab; window.qbankBankHome(); };
+      window.cqhToggle = function (key, value) { window.__cqhState[key] = !!value; window.qbankBankHome(); };
+
+      if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+      if (window.hideGlobalLoader) window.hideGlobalLoader();
+    } catch (e) {
+      area.innerHTML = `<div style="padding:40px;text-align:center;color:#b91c1c;">Failed to load banks: ${cqEsc((e && e.message) || e)}</div>`;
+      if (window.hideGlobalLoader) window.hideGlobalLoader();
+    }
+  };
+
   window.openQBankSelection = async function() {
+    if (window.setCqBrowsingMode) window.setCqBrowsingMode(true);
     const myNav = nextNavToken();
     if (window.setQBankNav) window.setQBankNav("banks");
     if (typeof window.toggleQBankNav === "function") window.toggleQBankNav(false);
@@ -1407,220 +1988,370 @@
       if (typeof window.__epEnsureRowStyle === "function") window.__epEnsureRowStyle();
 
       const isModuleBank = (q) => q && (q.bankType === "module_academic" || q.bankType === "module_clinical");
-      const moduleBanks = qbanks.filter(isModuleBank);
+      const clinicalBanks = qbanks.filter(q => q && q.bankType === "module_clinical");
+      const academicBanks = qbanks.filter(q => q && q.bankType === "module_academic");
       const licenseBanks = qbanks.filter(q => !isModuleBank(q));
-      const activeTab = window.__qbankStoreTab === "exams" ? "exams" : "modules";
-      const query = String(window.__qbankStoreQuery || "").trim().toLowerCase();
-      const filter = window.__qbankStoreFilter || "all";
-      const sort = window.__qbankStoreSort || "recent";
+      const storeTabs = {
+        clinical: { label: "Clinical", list: clinicalBanks },
+        academic: { label: "Academic", list: academicBanks },
+        license: { label: "License", list: licenseBanks }
+      };
 
       const escQ = (s) => window.escapeHtml ? window.escapeHtml(s) : String(s == null ? "" : s);
       const flagMap = { usa: "us", uk: "gb", australia: "au", canada: "ca", india: "in", europe: "eu", tunisia: "tn", algeria: "dz", egypt: "eg", morocco: "ma", saudi: "sa", global: null };
       const countryLabels = { usa: "USA", uk: "UK", australia: "Australia", canada: "Canada", india: "India", europe: "Europe", tunisia: "Tunisia", algeria: "Algeria", egypt: "Egypt", morocco: "Morocco", saudi: "Saudi Arabia", global: "International" };
-
       const ownedCount = (list) => list.filter(q => allowedIds.has(q.id)).length;
-      const matches = (q) => {
-        const tier = tierById.get(q.id) || "free";
-        const owned = allowedIds.has(q.id);
-        if (filter === "owned" && !owned) return false;
-        if (filter === "free" && tier !== "free") return false;
-        if (filter === "paid" && tier !== "paid") return false;
-        if (!query) return true;
-        const hay = `${q.name || ""} ${q.description || ""} ${countryLabels[q.country] || q.country || ""} ${q.college || ""}`.toLowerCase();
-        return hay.includes(query);
-      };
-      const sorted = (list) => {
-        const arr = list.filter(matches);
-        if (sort === "name") arr.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
-        else arr.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
-        return arr;
-      };
-      const shown = sorted(activeTab === "modules" ? moduleBanks : licenseBanks);
 
-      const statsHtml = `
-        <div class="qb-shop-stats">
-          <span class="qb-shop-stat"><b>${moduleBanks.length}</b> modules</span>
-          <span class="qb-shop-stat"><b>${licenseBanks.length}</b> license exams</span>
-          <span class="qb-shop-stat"><b>${ownedCount(moduleBanks) + ownedCount(licenseBanks)}</b> you own</span>
-          ${paidActive ? `<span class="qb-shop-stat is-on"><i data-lucide="badge-check" style="width:13px;height:13px;"></i> paid license active</span>` : ""}
-        </div>`;
+      const css = `<style>
+        .qb-dir{max-width:1240px;margin:0 auto;padding:24px 24px 56px;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0F172A}
+        .qb-dir *,.qb-dir *::before,.qb-dir *::after{box-sizing:border-box}
+        .qb-dir-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+        .qb-dir-head h2{margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#0a3d4a}
+        .qb-dir-head p{margin:4px 0 0;font-size:13px;color:#64748B}
+        .qb-dir-head-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+        .qb-dir-chip-stat{display:inline-flex;align-items:center;gap:5px;padding:6px 11px;border-radius:8px;font-size:12px;font-weight:700;background:#fff;border:1px solid #E2E8F0;color:#475569}
+        .qb-dir-chip-stat.is-on{background:#e6f4f5;border-color:#b2dfdf;color:#0e7c86}
+        .qb-dir-enter{height:34px;padding:0 13px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0F172A;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+        .qb-dir-enter:hover{background:#f8fafc;border-color:#94a3b8}
+        .qb-dir-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:18px}
+        .qb-dir-tabs{display:inline-flex;gap:4px;background:#E9EEF3;border:1px solid #DCE3EA;border-radius:11px;padding:4px}
+        .qb-dir-tab{border:none;background:transparent;padding:7px 14px;border-radius:8px;font:inherit;font-size:13px;font-weight:700;color:#64748B;cursor:pointer;display:inline-flex;align-items:center;gap:7px}
+        .qb-dir-tab.is-on{background:#fff;color:#0e7c86;box-shadow:0 1px 2px rgba(15,23,42,.10)}
+        .qb-dir-tab-cnt{background:#DCE3EA;color:#475569;font-size:11px;font-weight:800;padding:1px 7px;border-radius:999px}
+        .qb-dir-tab.is-on .qb-dir-tab-cnt{background:#e6f4f5;color:#0e7c86}
+        .qb-dir-search{flex:1;min-width:210px;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #DCE3EA;border-radius:10px;padding:0 12px;height:38px}
+        .qb-dir-search:focus-within{border-color:#0e7c86}
+        .qb-dir-search svg{width:15px;height:15px;color:#94A3B8;flex-shrink:0}
+        .qb-dir-search input{flex:1;border:none;outline:none;font:inherit;font-size:13px;color:#0F172A;background:transparent}
+        .qb-dir-filters{display:flex;gap:6px;flex-wrap:wrap}
+        .qb-dir-fchip{border:1px solid #DCE3EA;background:#fff;color:#475569;border-radius:8px;padding:7px 12px;font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+        .qb-dir-fchip.is-on{background:#0e7c86;border-color:#0e7c86;color:#fff}
+        .qb-dir-sort{height:38px;border:1px solid #DCE3EA;border-radius:10px;background:#fff;font:inherit;font-size:12.5px;font-weight:600;color:#334155;padding:0 10px;cursor:pointer}
+        .qb-dir-split{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,0.95fr);gap:20px;align-items:start}
+        .qb-dir-table{background:#fff;border:1px solid #DCE3EA;border-radius:14px;overflow:hidden}
+        .qb-dir-thead{padding:10px 16px;background:#F8FAFC;border-bottom:1px solid #E2E8F0;display:flex;justify-content:space-between;font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748B}
+        .qb-dir-row{width:100%;text-align:left;border:none;border-bottom:1px solid #F1F5F9;background:#fff;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;transition:background .12s;font:inherit}
+        .qb-dir-row:last-child{border-bottom:none}
+        .qb-dir-row:hover{background:#F8FAFC}
+        .qb-dir-row.is-selected{background:#EFF9FA}
+        .qb-dir-row-l{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
+        .qb-dir-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;background:#CBD5E1}
+        .qb-dir-dot.is-owned{background:#10B981}
+        .qb-dir-dot.is-active{background:#0e7c86;box-shadow:0 0 0 3px rgba(14,124,134,.18)}
+        .qb-dir-row-title{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:13.5px;font-weight:700;color:#0F172A}
+        .qb-dir-new{font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:5px;background:#FEF3C7;color:#B45309}
+        .qb-dir-row-sub{font-size:12px;color:#64748B;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+        .qb-dir-row-sub img{width:15px;height:auto;border-radius:2px}
+        .qb-dir-row-r{display:flex;align-items:center;gap:10px;flex-shrink:0}
+        .qb-dir-price{font-size:12.5px;font-weight:700;color:#0F172A}
+        .qb-dir-price.is-owned{color:#047857}
+        .qb-dir-price.is-active{color:#0e7c86}
+        .qb-dir-arrow{color:#94A3B8;display:inline-flex}
+        .qb-dir-inspector{background:#fff;border:1px solid #DCE3EA;border-radius:14px;padding:20px;display:flex;flex-direction:column;gap:16px;position:sticky;top:76px}
+        .qb-dir-ins-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+        .qb-dir-ins-eyebrow{font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#0e7c86;display:flex;align-items:center;gap:6px}
+        .qb-dir-ins-eyebrow img{width:15px;height:auto;border-radius:2px}
+        .qb-dir-ins-title{margin:4px 0 0;font-size:18px;font-weight:800;color:#0F172A;line-height:1.3}
+        .qb-dir-badge{padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:800;white-space:nowrap;flex-shrink:0}
+        .qb-dir-badge.is-owned{background:#D1FAE5;color:#047857}
+        .qb-dir-badge.is-active{background:#0e7c86;color:#fff}
+        .qb-dir-badge.is-paid{background:#FEF3C7;color:#B45309}
+        .qb-dir-badge.is-free{background:#E6F4F5;color:#0e7c86}
+        .qb-dir-ins-desc{margin:0;font-size:13px;color:#475569;line-height:1.55}
+        .qb-dir-specs{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+        .qb-dir-spec{background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:11px 12px}
+        .qb-dir-spec-k{font-size:11.5px;color:#64748B;font-weight:600}
+        .qb-dir-spec-v{font-size:13.5px;font-weight:800;color:#0F172A;margin-top:3px}
+        .qb-dir-prog-head{display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px;color:#64748B}
+        .qb-dir-prog-head strong{color:#0e7c86}
+        .qb-dir-prog-track{width:100%;height:7px;background:#EEF2F6;border-radius:999px;overflow:hidden}
+        .qb-dir-prog-fill{height:100%;background:#0e7c86;border-radius:999px}
+        .qb-dir-btn-primary{width:100%;height:42px;border:none;border-radius:10px;background:#0e7c86;color:#fff;font:inherit;font-size:13.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+        .qb-dir-btn-primary:hover{background:#0b6770}
+        .qb-dir-inline-lic{display:flex;gap:8px}
+        .qb-dir-inline-lic input{flex:1;min-width:0;height:38px;padding:0 11px;border-radius:9px;border:1px solid #CBD5E1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;text-transform:uppercase;color:#0F172A;background:#fff;outline:none}
+        .qb-dir-inline-lic input:focus{border-color:#0e7c86}
+        .qb-dir-inline-lic button{height:38px;padding:0 14px;border-radius:9px;border:1px solid #CBD5E1;background:#F8FAFC;color:#0F172A;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;white-space:nowrap}
+        .qb-dir-inline-lic button:hover{background:#F1F5F9}
+        .qb-dir-inline-msg{font-size:12px;font-weight:600;min-height:16px}
+        .qb-dir-empty{padding:36px 20px;text-align:center;color:#64748B;font-size:13px}
+        @media (max-width:960px){.qb-dir-split{grid-template-columns:1fr}.qb-dir-inspector{position:static}}
+        @media (max-width:640px){.qb-dir{padding:16px 14px 44px}.qb-dir-specs{grid-template-columns:1fr}}
+        html.dark .qb-dir{color:#eaf2f4}
+        html.dark .qb-dir-head h2,html.dark .qb-dir-row-title,html.dark .qb-dir-ins-title,html.dark .qb-dir-spec-v,html.dark .qb-dir-price{color:#eaf2f4}
+        html.dark .qb-dir-table,html.dark .qb-dir-inspector,html.dark .qb-dir-chip-stat,html.dark .qb-dir-enter,html.dark .qb-dir-search,html.dark .qb-dir-fchip,html.dark .qb-dir-sort,html.dark .qb-dir-row{background:#10191c;border-color:#1f2e33;color:#eaf2f4}
+        html.dark .qb-dir-thead,html.dark .qb-dir-spec,html.dark .qb-dir-inline-lic button,html.dark .qb-dir-inline-lic input{background:#0b1416;border-color:#1f2e33;color:#eaf2f4}
+        html.dark .qb-dir-tabs{background:#0b1416;border-color:#1f2e33}
+        html.dark .qb-dir-tab.is-on{background:#152429;color:#5eead4}
+        html.dark .qb-dir-row:hover{background:#142125}
+        html.dark .qb-dir-row.is-selected{background:#0f2a2e}
+        html.dark .qb-dir-search input{color:#eaf2f4}
+      </style>`;
 
-      const tabBtn = (key, label, count) => `<button type="button" class="qb-shop-tab ${activeTab === key ? "is-on" : ""}" onclick="window.qbankStoreTab('${key}')">${label}<span class="qb-shop-tab-count">${count}</span></button>`;
-      const chipBtn = (key, label) => `<button type="button" class="qb-shop-chip ${filter === key ? "is-on" : ""}" onclick="window.qbankStoreFilter('${key}')">${label}</button>`;
+      function renderStore() {
+        const activeTab = storeTabs[window.__qbankStoreTab] ? window.__qbankStoreTab : "clinical";
+        const query = String(window.__qbankStoreQuery || "").trim().toLowerCase();
+        const filter = window.__qbankStoreFilter || "all";
+        const sort = window.__qbankStoreSort || "recent";
 
-      const tool = activeTab === "modules" ? "modules" : "exams";
-      let html = `<style>
-        .qb-shop{max-width:1200px;margin:0 auto;padding:28px 24px 60px;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
-        .qb-shop-hero{background:linear-gradient(135deg,#063b44 0%,#0a5a63 55%,#0e7c86 100%);border-radius:18px;padding:28px 30px;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap}
-        .qb-shop-hero h2{margin:0;font-size:26px;font-weight:800;letter-spacing:-0.02em}
-        .qb-shop-hero p{margin:8px 0 0;font-size:14px;color:rgba(255,255,255,.82);max-width:56ch;line-height:1.55}
-        .qb-shop-enter{white-space:nowrap;background:#fff;color:#0a5a63;border:none;padding:13px 20px;border-radius:10px;font:inherit;font-size:14px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:8px;box-shadow:0 8px 24px rgba(0,0,0,.18)}
-        .qb-shop-enter:hover{background:#e6fbfc}
-        .qb-shop-stats{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 18px}
-        .qb-shop-stat{background:#fff;border:1px solid #E2E8F0;border-radius:999px;padding:7px 13px;font-size:12.5px;color:#475569;display:inline-flex;align-items:center;gap:6px}
-        .qb-shop-stat b{color:#0F172A}
-        .qb-shop-stat.is-on{background:#e6f2f2;border-color:#9ed3d3;color:#007a7a;font-weight:700}
-        .qb-shop-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:22px}
-        .qb-shop-tabs{display:flex;gap:8px;background:#EEF2F7;border:1px solid #E2E8F0;border-radius:12px;padding:4px}
-        .qb-shop-tab{border:none;background:transparent;padding:9px 16px;border-radius:9px;font:inherit;font-size:13.5px;font-weight:800;color:#64748B;cursor:pointer;display:inline-flex;align-items:center;gap:7px}
-        .qb-shop-tab.is-on{background:#fff;color:#007a7a;box-shadow:0 1px 3px rgba(15,23,42,.12)}
-        .qb-shop-tab-count{background:#E2E8F0;color:#475569;font-size:11px;font-weight:800;padding:1px 7px;border-radius:999px}
-        .qb-shop-tab.is-on .qb-shop-tab-count{background:#e6f2f2;color:#007a7a}
-        .qb-shop-search{flex:1;min-width:220px;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #E2E8F0;border-radius:10px;padding:0 12px;height:42px}
-        .qb-shop-search i{color:#94A3B8;font-size:14px}
-        .qb-shop-search input{flex:1;border:none;outline:none;font:inherit;font-size:13.5px;color:#0F172A;background:transparent}
-        .qb-shop-chips{display:flex;gap:6px}
-        .qb-shop-chip{border:1px solid #E2E8F0;background:#fff;color:#475569;border-radius:999px;padding:8px 13px;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer}
-        .qb-shop-chip.is-on{background:#007a7a;border-color:#007a7a;color:#fff}
-        .qb-shop-select{height:42px;border:1px solid #E2E8F0;border-radius:10px;background:#fff;font:inherit;font-size:13px;color:#334155;padding:0 10px;cursor:pointer}
-        .qb-shop-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:20px}
-        .qb-card{background:#fff;border:1px solid #E2E8F0;border-radius:16px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 1px 2px rgba(15,23,42,.05);transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
-        .qb-card:hover{transform:translateY(-3px);box-shadow:0 14px 34px rgba(15,23,42,.10);border-color:#CBD5E1}
-        .qb-card.is-active{border-color:#007a7a;box-shadow:0 0 0 2px rgba(0,122,122,.15)}
-        .qb-card-cover{position:relative;aspect-ratio:4/3;background:#E2E8F0;overflow:hidden}
-        .qb-card-cover img{width:100%;height:100%;object-fit:cover;display:block}
-        .qb-card-cover-fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.92)}
-        .qb-card-cover-fallback svg,.qb-card-cover-fallback i{width:48px;height:48px}
-        .qb-card-kind{position:absolute;top:10px;left:10px;background:rgba(6,25,31,.72);color:#fff;font-size:10.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;padding:5px 9px;border-radius:999px}
-        .qb-card-flag{position:absolute;bottom:10px;right:10px;background:rgba(255,255,255,.92);border-radius:6px;padding:4px 6px;display:flex;align-items:center;gap:5px;font-size:11px;font-weight:800;color:#334155}
-        .qb-card-flag img{width:20px;height:auto;border-radius:3px}
-        .qb-card-status{position:absolute;top:10px;right:10px;font-size:11px;font-weight:800;padding:5px 10px;border-radius:999px}
-        .qb-card-status.is-active{background:#007a7a;color:#fff}
-        .qb-card-status.is-owned{background:#fff;color:#007a7a}
-        .qb-card-status.is-paid{background:#FEF3C7;color:#B45309}
-        .qb-new{position:absolute;bottom:10px;left:10px;background:#F59E0B;color:#fff;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;padding:4px 8px;border-radius:999px}
-        .qb-card-body{padding:16px;display:flex;flex-direction:column;gap:8px;flex:1}
-        .qb-card-title{margin:0;font-size:16px;font-weight:800;color:#0F172A;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:44px}
-        .qb-card-desc{font-size:12.5px;color:#475569;line-height:1.55;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;min-height:58px}
-        .qb-card-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#64748B}
-        .qb-card-meta .dot{opacity:.5}
-        .qb-card-price{margin-top:auto;display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:8px;border-top:1px solid #F1F5F9}
-        .qb-card-price-label{font-size:15px;font-weight:800;color:#0F172A}
-        .qb-card-price-sub{font-size:11px;color:#64748B;font-weight:600}
-        .qb-card-cta{margin-top:12px}
-        .qb-btn{width:100%;min-height:44px;border:none;border-radius:10px;font:inherit;font-size:13.5px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
-        .qb-btn-primary{background:#007a7a;color:#fff}
-        .qb-btn-primary:hover{background:#006666}
-        .qb-btn-warn{background:#FEF3C7;color:#B45309}
-        .qb-btn-warn:hover{background:#FDE68A}
-        .qb-btn-on{background:#e6f2f2;color:#007a7a;cursor:default}
-        .qb-shop-empty{background:#fff;border:1px dashed #CBD5E1;border-radius:14px;padding:44px 24px;text-align:center;color:#64748B}
-        .qb-shop-empty i{font-size:34px;color:#94A3B8}
-        .qb-shop-empty p{font-size:14px;margin:10px 0 0}
-        @media (max-width:640px){.qb-shop{padding:18px 14px 44px}.qb-shop-hero h2{font-size:22px}.qb-card-title{min-height:0}}
-      </style>
-      <div class="qb-shop">
-        <div class="qb-shop-hero">
-          <div>
-            <h2>QBank Shop</h2>
-            <p>Buy modules for your major and college, or unlock license exams. Buy with a license code, then build tests in one tap.</p>
-          </div>
-          <button class="qb-shop-enter" onclick="window.qbankEnterLicense()"><i data-lucide="key-round" style="width:16px;height:16px;"></i> Enter license</button>
-        </div>
-        ${statsHtml}
-        <div class="qb-shop-bar">
-          <div class="qb-shop-tabs">${tabBtn("modules", "Modules", moduleBanks.length)}${tabBtn("exams", "License Exams", licenseBanks.length)}</div>
-          <div class="qb-shop-search"><i data-lucide="search"></i><input id="qb-shop-search" type="search" placeholder="Search modules or exams…" value="${escQ(window.__qbankStoreQuery || "")}" oninput="window.qbankStoreSearch(this.value)"></div>
-          <div class="qb-shop-chips">${chipBtn("all", "All")}${chipBtn("owned", "Owned")}${chipBtn("free", "Free")}${chipBtn("paid", "Paid")}</div>
-          <select class="qb-shop-select" onchange="window.qbankStoreSort(this.value)">
-            <option value="recent" ${sort === "recent" ? "selected" : ""}>Recently updated</option>
-            <option value="name" ${sort === "name" ? "selected" : ""}>Name A–Z</option>
-          </select>
-        </div>`;
+        const matches = (q) => {
+          const tier = tierById.get(q.id) || "free";
+          const owned = allowedIds.has(q.id);
+          if (filter === "owned" && !owned) return false;
+          if (filter === "free" && tier !== "free") return false;
+          if (filter === "paid" && tier !== "paid") return false;
+          if (!query) return true;
+          const hay = `${q.name || ""} ${q.description || ""} ${countryLabels[q.country] || q.country || ""} ${q.college || ""}`.toLowerCase();
+          return hay.includes(query);
+        };
+        const sorted = (list) => {
+          const arr = list.filter(matches);
+          arr.sort((a, b) => {
+            const ao = allowedIds.has(a.id) ? 0 : 1;
+            const bo = allowedIds.has(b.id) ? 0 : 1;
+            if (ao !== bo) return ao - bo;
+            if (sort === "name") return String(a.name || "").localeCompare(String(b.name || ""));
+            return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+          });
+          return arr;
+        };
 
-      const kindBadge = (q) => isModuleBank(q)
-        ? `<span class="qb-card-kind">${q.bankType === "module_clinical" ? "Clinical module" : "Academic module"}</span>`
-        : `<span class="qb-card-kind">License exam</span>`;
+        const shown = sorted(storeTabs[activeTab].list);
+        const selected = shown.find(q => q.id === window.__qbankStoreSelectedId) || shown[0] || null;
+        if (selected) window.__qbankStoreSelectedId = selected.id;
 
-      html += `<div class="qb-shop-grid">`;
-      if (!shown.length) {
-        html += `<div class="qb-shop-empty" style="grid-column:1/-1;"><i data-lucide="package-open"></i><p>${query || filter !== "all" ? "Nothing matches your search. Try another name or clear the filters." : (activeTab === "modules" ? "No modules for your major or college yet. New modules appear here once published." : "No license exams available yet. Contact support or enter a license.")}</p></div>`;
-      }
+        const tabBtn = (key, label, count) =>
+          `<button type="button" class="qb-dir-tab ${activeTab === key ? "is-on" : ""}" onclick="window.qbankStoreTab('${key}')">${label}<span class="qb-dir-tab-cnt">${count}</span></button>`;
+        const chipBtn = (key, label) =>
+          `<button type="button" class="qb-dir-fchip ${filter === key ? "is-on" : ""}" onclick="window.qbankStoreFilter('${key}')">${label}</button>`;
 
-      for (const q of shown) {
-        const countryCode = flagMap[q.country];
-        const countryName = countryLabels[q.country] || q.country || "";
-        const cached = cachedQBanks[q.id];
-        const qCount = cached ? (cached.questions || []).length : 0;
-        const owned = allowedIds.has(q.id);
-        const tier = tierById.get(q.id) || "free";
-        const locked = !owned;
-        const active = owned && (window.db && window.db.selectedQBankId) === q.id;
-        const isNew = Date.now() - (Number(q.updatedAt) || 0) < 14 * 24 * 3600 * 1000;
-        const safeQName = String(q.name || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-        const price = locked
-          ? (q.priceLabel || "Paid")
-          : (q.priceLabel || (tier === "paid" ? "Included" : "Free"));
-        const priceSub = active ? "Active now" : owned ? "In your library" : (tier === "paid" ? "One license unlocks it" : "Open now");
-        const statusChip = active
-          ? `<span class="qb-card-status is-active">Active</span>`
-          : owned
-            ? `<span class="qb-card-status is-owned">Owned</span>`
-            : tier === "paid"
-              ? `<span class="qb-card-status is-paid">Paid</span>`
-              : "";
-        const cta = active
-          ? `<button type="button" class="qb-btn qb-btn-on" data-cta-bank="${q.id}"><i data-lucide="check-circle-2" style="width:15px;height:15px;"></i> Active bank</button>`
-          : locked
-            ? `<button type="button" class="qb-btn qb-btn-warn" data-cta-bank="${q.id}" onclick="event.stopPropagation(); window.qbankEnterLicense('${q.id}','${safeQName}')"><i data-lucide="key-round" style="width:15px;height:15px;"></i> Enter license</button>`
-            : `<button type="button" class="qb-btn qb-btn-primary" data-cta-bank="${q.id}" onclick="event.stopPropagation(); window.selectQBank('${q.id}')"><span>Open &amp; create test</span><i data-lucide="arrow-right" style="width:15px;height:15px;"></i></button>`;
-        const fallbackBg = isModuleBank(q)
-          ? "background:linear-gradient(135deg,#007a7a,#00a8a8)"
-          : "background:linear-gradient(135deg,#0a3d4a,#1b5e86)";
-        const fallbackIcon = isModuleBank(q) ? "book-open" : "graduation-cap";
-        const newChip = isNew ? `<span class="qb-new">New</span>` : "";
-        const cover = q.coverUrl
-          ? `<div class="qb-card-cover"><img src="${escQ(q.coverUrl)}" alt="${escQ(q.name)}" loading="lazy">${kindBadge(q)}${statusChip}${newChip}</div>`
-          : `<div class="qb-card-cover"><div class="qb-card-cover-fallback" style="${fallbackBg}"><i data-lucide="${fallbackIcon}"></i></div>${kindBadge(q)}${statusChip}${newChip}</div>`;
-        const meta = `${countryCode ? `<img src="https://flagcdn.com/${countryCode}.svg" alt="" style="width:16px;height:auto;border-radius:2px;vertical-align:-3px;"> ` : ""}${escQ(countryName)}${qCount ? ` <span class="dot">·</span> ${qCount.toLocaleString()} questions` : ""}${q.college ? ` <span class="dot">·</span> ${escQ(q.college)}` : ""}`;
+        const rowsHtml = shown.length
+          ? shown.map((q) => {
+              const owned = allowedIds.has(q.id);
+              const active = owned && (window.db && window.db.selectedQBankId) === q.id;
+              const tier = tierById.get(q.id) || "free";
+              const isNew = Date.now() - (Number(q.updatedAt) || 0) < 14 * 24 * 3600 * 1000;
+              const countryCode = flagMap[q.country];
+              const countryName = countryLabels[q.country] || q.country || "";
+              const cached = cachedQBanks[q.id];
+              const qCount = cached ? (cached.questions || []).length : (Number(q.questionCount) || 0);
+              const isSel = selected && selected.id === q.id;
+              const rightLabel = active ? "Active" : owned ? "Owned" : (q.priceLabel || (tier === "paid" ? "Paid" : "Free"));
+              const rightCls = active ? "is-active" : owned ? "is-owned" : "";
+              const dotCls = active ? "is-active" : owned ? "is-owned" : "";
 
-        html += `
-          <article class="qb-card ${active ? "is-active" : ""}">
-            ${cover}
-            <div class="qb-card-body">
-              <h3 class="qb-card-title">${escQ(q.name)}</h3>
-              <div class="qb-card-desc">${q.description ? escQ(q.description) : (activeTab === "modules" ? (q.bankType === "module_clinical" ? "Clinical module — Objective, System, Topic." : "Academic module — Objective, Subject, Topic.") : "License exam — organ system, clinical specialty and sub-topic format.")}</div>
-              <div class="qb-card-meta">${meta}</div>
-              <div class="qb-card-price">
-                <div><div class="qb-card-price-label">${escQ(price)}</div><div class="qb-card-price-sub">${priceSub}</div></div>
-                ${countryCode ? `<span class="qb-card-flag" style="position:static;"><img src="https://flagcdn.com/${countryCode}.svg" alt="">${escQ(countryName)}</span>` : ""}
+              return `
+                <button type="button" class="qb-dir-row ${isSel ? "is-selected" : ""}" onclick="window.qbankStoreSelect('${cqJsArg(q.id)}')">
+                  <div class="qb-dir-row-l">
+                    <span class="qb-dir-dot ${dotCls}"></span>
+                    <div style="min-width:0;">
+                      <div class="qb-dir-row-title">
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escQ(q.name)}</span>
+                        ${isNew ? '<span class="qb-dir-new">New</span>' : ""}
+                      </div>
+                      <div class="qb-dir-row-sub">
+                        ${countryCode ? `<img src="https://flagcdn.com/${countryCode}.svg" alt="">` : ""}
+                        <span>${escQ(countryName || "International")}</span>
+                        ${qCount ? `<span>·</span><span>${qCount.toLocaleString()} Qs</span>` : ""}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="qb-dir-row-r">
+                    <span class="qb-dir-price ${rightCls}">${escQ(rightLabel)}</span>
+                    <span class="qb-dir-arrow"><i data-lucide="chevron-right" style="width:15px;height:15px;"></i></span>
+                  </div>
+                </button>`;
+            }).join("")
+          : `<div class="qb-dir-empty">${query || filter !== "all" ? "Nothing matches your search. Try clearing filters." : (activeTab === "license" ? "No license exams available yet. Contact support or enter a license." : `No ${storeTabs[activeTab].label.toLowerCase()} modules for your major or college yet.`)}</div>`;
+
+        let inspectorHtml = `<div class="qb-dir-empty">Select a module or exam from the directory to view details.</div>`;
+        if (selected) {
+          const selOwned = allowedIds.has(selected.id);
+          const selActive = selOwned && (window.db && window.db.selectedQBankId) === selected.id;
+          const selTier = tierById.get(selected.id) || "free";
+          const selCountryCode = flagMap[selected.country];
+          const selCountryName = countryLabels[selected.country] || selected.country || "International";
+          const selTypeLabel = isModuleBank(selected)
+            ? (selected.bankType === "module_clinical" ? "Clinical module" : "Academic module")
+            : "License exam";
+          const selFormat = isModuleBank(selected)
+            ? (selected.bankType === "module_clinical" ? "Objective · System · Topic" : "Objective · Subject · Topic")
+            : "Organ System · Specialty";
+          const selDesc = selected.description
+            ? escQ(selected.description)
+            : (isModuleBank(selected)
+                ? (selected.bankType === "module_clinical" ? "Clinical module — Objective, System, Topic." : "Academic module — Objective, Subject, Topic.")
+                : "License exam — organ system, clinical specialty and sub-topic format.");
+          const selPrice = !selOwned
+            ? (selected.priceLabel || (selTier === "paid" ? "Paid" : "Free"))
+            : (selected.priceLabel || (selTier === "paid" ? "Included" : "Free"));
+          const badgeText = selActive ? "Active" : selOwned ? "Owned" : selPrice;
+          const badgeCls = selActive ? "is-active" : selOwned ? "is-owned" : (selTier === "paid" ? "is-paid" : "is-free");
+
+          const cached = cachedQBanks[selected.id];
+          const qs = cached && Array.isArray(cached.questions) ? cached.questions : null;
+          const totalQs = qs ? qs.length : (Number(selected.questionCount) || 0);
+          let usedQs = 0;
+          if (cached && cached.progress) {
+            Object.keys(cached.progress).forEach((qid) => {
+              const p = cached.progress[qid];
+              if (p && (p.correct !== undefined || p.answered || p.seen)) usedQs++;
+            });
+          }
+          const pct = totalQs > 0 ? Math.min(100, Math.round((usedQs / totalQs) * 100)) : 0;
+
+          inspectorHtml = `
+            <div class="qb-dir-ins-top">
+              <div>
+                <div class="qb-dir-ins-eyebrow">
+                  ${selCountryCode ? `<img src="https://flagcdn.com/${selCountryCode}.svg" alt="">` : ""}
+                  <span>${escQ(selTypeLabel)} · ${escQ(selCountryName)}</span>
+                </div>
+                <h3 class="qb-dir-ins-title">${escQ(selected.name)}</h3>
               </div>
-              <div class="qb-card-cta">${cta}</div>
+              <span class="qb-dir-badge ${badgeCls}">${escQ(badgeText)}</span>
             </div>
-          </article>`;
+
+            <p class="qb-dir-ins-desc">${selDesc}</p>
+
+            <div class="qb-dir-specs">
+              <div class="qb-dir-spec">
+                <div class="qb-dir-spec-k">Total Questions</div>
+                <div class="qb-dir-spec-v">${totalQs > 0 ? totalQs.toLocaleString() : "Available inside"}</div>
+              </div>
+              <div class="qb-dir-spec">
+                <div class="qb-dir-spec-k">Format</div>
+                <div class="qb-dir-spec-v">${escQ(selFormat)}</div>
+              </div>
+            </div>
+
+            ${selOwned ? `
+              ${totalQs > 0 ? `
+                <div>
+                  <div class="qb-dir-prog-head">
+                    <span>Completion</span>
+                    <strong>${pct}% (${usedQs.toLocaleString()}/${totalQs.toLocaleString()})</strong>
+                  </div>
+                  <div class="qb-dir-prog-track"><div class="qb-dir-prog-fill" style="width:${pct}%"></div></div>
+                </div>
+              ` : ""}
+              <button type="button" class="qb-dir-btn-primary" data-cta-bank="${selected.id}" onclick="window.selectQBank('${cqJsArg(selected.id)}')">
+                <span>${selActive ? "Open bank" : "Open & create test"}</span>
+                <i data-lucide="arrow-right" style="width:15px;height:15px;"></i>
+              </button>
+            ` : `
+              <div style="padding-top:12px;border-top:1px solid #F1F5F9;display:flex;flex-direction:column;gap:10px;">
+                <button type="button" class="qb-dir-btn-primary" data-buy-bank="${selected.id}" onclick="window.qbankOpenCheckout('${cqJsArg(selected.id)}')">
+                  <i data-lucide="shopping-bag" style="width:15px;height:15px;"></i>
+                  <span>Buy Access · ${escQ(selPrice)}</span>
+                </button>
+                <div class="qb-dir-inline-lic">
+                  <input id="qb-dir-inline-code" type="text" placeholder="Have a license code? CQ-XXXX-XXXX" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();window.qbankRedeemInlineLicense('${cqJsArg(selected.id)}');}" />
+                  <button type="button" id="qb-dir-inline-btn" onclick="window.qbankRedeemInlineLicense('${cqJsArg(selected.id)}')">Redeem</button>
+                </div>
+                <div id="qb-dir-inline-status" class="qb-dir-inline-msg"></div>
+              </div>
+            `}`;
+        }
+
+        area.innerHTML = css + `
+          <div class="qb-dir">
+            <div class="qb-dir-head">
+              <div>
+                <h2>QBank Directory</h2>
+                <p>Select any module or exam on the left to inspect its details, progress, or unlock options.</p>
+              </div>
+              <div class="qb-dir-head-right">
+                <span class="qb-dir-chip-stat is-on">${ownedCount(qbanks)} in library</span>
+                <span class="qb-dir-chip-stat">${qbanks.length - ownedCount(qbanks)} available</span>
+                ${paidActive ? `<span class="qb-dir-chip-stat is-on"><i data-lucide="badge-check" style="width:13px;height:13px;"></i> Paid active</span>` : ""}
+                <button type="button" class="qb-dir-enter" onclick="window.qbankEnterLicense()"><i data-lucide="key-round" style="width:14px;height:14px;"></i> Enter license</button>
+              </div>
+            </div>
+
+            <div class="qb-dir-bar">
+              <div class="qb-dir-tabs">${Object.keys(storeTabs).map(k => tabBtn(k, storeTabs[k].label, storeTabs[k].list.length)).join("")}</div>
+              <div class="qb-dir-search"><i data-lucide="search"></i><input id="qb-shop-search" type="search" placeholder="Search modules or exams…" value="${escQ(window.__qbankStoreQuery || "")}" oninput="window.qbankStoreSearch(this.value)"></div>
+              <div class="qb-dir-filters">${chipBtn("all", "All")}${chipBtn("owned", "Owned")}${chipBtn("free", "Free")}${chipBtn("paid", "Paid")}</div>
+              <select class="qb-dir-sort" onchange="window.qbankStoreSort(this.value)">
+                <option value="recent" ${sort === "recent" ? "selected" : ""}>Recently updated</option>
+                <option value="name" ${sort === "name" ? "selected" : ""}>Name A–Z</option>
+              </select>
+            </div>
+
+            <div class="qb-dir-split">
+              <div class="qb-dir-table">
+                <div class="qb-dir-thead">
+                  <span>Module / Exam</span>
+                  <span>Access / Price</span>
+                </div>
+                <div>${rowsHtml}</div>
+              </div>
+              <aside class="qb-dir-inspector">${inspectorHtml}</aside>
+            </div>
+          </div>`;
+
+        if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
       }
 
-      html += `</div></div>`;
       window.qbankStoreTab = function(tab) {
         window.__qbankStoreTab = tab;
-        window.openQBankSelection();
+        renderStore();
       };
       window.qbankStoreFilter = function(f) {
         window.__qbankStoreFilter = f;
-        window.openQBankSelection();
+        renderStore();
       };
       window.qbankStoreSort = function(s) {
         window.__qbankStoreSort = s;
-        window.openQBankSelection();
+        renderStore();
+      };
+      window.qbankStoreSelect = function(id) {
+        window.__qbankStoreSelectedId = id;
+        renderStore();
       };
       window.qbankStoreSearch = function(v) {
         window.__qbankStoreQuery = v;
-        clearTimeout(window.__qbankStoreSearchT);
-        const pos = document.getElementById("qb-shop-search");
-        const cursor = pos ? pos.selectionStart : null;
+        const inp = document.getElementById("qb-shop-search");
+        const cursor = inp ? inp.selectionStart : null;
         const next = String(v || "");
-        window.__qbankStoreSearchT = setTimeout(() => {
-          window.openQBankSelection().then(() => {
-            const el = document.getElementById("qb-shop-search");
-            if (el) {
-              el.focus();
-              if (cursor != null && (el.value || "") === next) { try { el.setSelectionRange(cursor, cursor); } catch (_) {} }
-            }
-          });
-        }, 300);
+        renderStore();
+        const el = document.getElementById("qb-shop-search");
+        if (el) {
+          el.focus();
+          if (cursor != null && (el.value || "") === next) { try { el.setSelectionRange(cursor, cursor); } catch (_) {} }
+        }
       };
-      area.innerHTML = html;
-      if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+      window.qbankRedeemInlineLicense = async function() {
+        const inp = document.getElementById("qb-dir-inline-code");
+        const btn = document.getElementById("qb-dir-inline-btn");
+        const statusEl = document.getElementById("qb-dir-inline-status");
+        const code = (inp && inp.value || "").trim();
+        if (code.length < 8) {
+          if (statusEl) { statusEl.style.color = "#b91c1c"; statusEl.textContent = "Enter the full license code."; }
+          return;
+        }
+        if (btn) { btn.disabled = true; btn.textContent = "Redeeming…"; }
+        if (statusEl) { statusEl.style.color = "#64748B"; statusEl.textContent = ""; }
+        try {
+          const token = await firebase.auth().currentUser.getIdToken();
+          const res = await fetch("/api/qbank", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ action: "redeem_license", code }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+          if (data.access && typeof window.applyAccessBundle === "function") window.applyAccessBundle(data.access);
+          else await window.bootstrapAccess(true);
+          await window.openQBankSelection();
+        } catch (err) {
+          if (statusEl) { statusEl.style.color = "#b91c1c"; statusEl.textContent = (err && err.message) || "Could not redeem license."; }
+          if (btn) { btn.disabled = false; btn.textContent = "Redeem"; }
+        }
+      };
+
+      renderStore();
       if (window.hideGlobalLoader) window.hideGlobalLoader();
     } catch (e) {
       area.innerHTML = `<div style="padding:40px;text-align:center;color:var(--danger);">Failed to load QBanks: ${e.message}</div>`;
@@ -1950,6 +2681,7 @@
     .qbc-source-field span { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--qbc-muted); white-space: nowrap; }
     .qbc-source-select { max-width: 280px; min-height: 34px; padding: 0 26px 0 7px; border: 0; background: transparent; color: var(--qbc-ink); font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; }
     .qbc-source-select:focus { outline: 2px solid var(--qbc-teal); outline-offset: 2px; border-radius: 5px; }
+    .qbc-source-static b { font-size: 12.5px; font-weight: 700; color: var(--qbc-ink); padding-right: 6px; }
     .qbc-source-meta { font-size: 11.5px; color: var(--qbc-muted); }
     .qbc-objective-select, .qbc-filter-input { width: 100%; min-height: 38px; padding: 0 34px 0 10px; border: 1px solid var(--qbc-line); border-radius: 9px; background: var(--qbc-card); color: var(--qbc-ink); font: inherit; font-size: 12px; font-weight: 700; }
     .qbc-objective-select:focus, .qbc-filter-input:focus { outline: 2px solid var(--qbc-teal); outline-offset: 2px; }
@@ -2468,7 +3200,7 @@
     return bits.length ? `${name} - ${bits.join(" · ")}` : name;
   }
 
-  async function qblockLoadBankQuestions(bankId) {
+  async function qblockLoadBankQuestions(bankId, extraOpts = {}) {
     const existing = cachedQBanks[bankId];
     const usable = existing && Array.isArray(existing.questions) && (existing.questions.length > 0 || existing._fullEmpty);
     if (usable) return existing;
@@ -2477,13 +3209,26 @@
       || {};
     const updatedAt = Number(meta.updatedAt) || 0;
     const idbData = await getCachedQBank(bankId);
-    if (idbData && (!updatedAt || Number(idbData.updatedAt) === updatedAt) && Array.isArray(idbData.questions) && idbData.questions.length > 0) {
-      const res = await apiGet("get_questions", { qbankId: bankId, onlyProgress: true });
-      cachedQBanks[bankId] = { questions: idbData.questions, progress: applyLocalQueueProgress(bankId, res.progress || {}) };
+    const includeAccess = extraOpts && extraOpts.includeAccess ? { includeAccess: true } : {};
+    if (idbData && idbData.indexOnly && (!updatedAt || Number(idbData.updatedAt) === updatedAt) && Array.isArray(idbData.questions) && idbData.questions.length > 0) {
+      const res = await apiGet("get_questions", { qbankId: bankId, onlyProgress: true, ...includeAccess });
+      cachedQBanks[bankId] = {
+        indexOnly: true,
+        questions: idbData.questions,
+        progress: applyLocalQueueProgress(bankId, res.progress || {}),
+        access: res.access || null
+      };
     } else {
-      const res = await apiGet("get_questions", { qbankId: bankId });
-      cachedQBanks[bankId] = { questions: res.questions || [], progress: applyLocalQueueProgress(bankId, res.progress || {}) };
-      setCachedQBank(bankId, { updatedAt, questions: res.questions || [] });
+      const res = await apiGet("get_bank_index", { qbankId: bankId, ...includeAccess });
+      const idx = Array.isArray(res.index) ? res.index : [];
+      const effectiveUpdated = Number(res.updatedAt || updatedAt || 0);
+      cachedQBanks[bankId] = {
+        indexOnly: true,
+        questions: idx,
+        progress: applyLocalQueueProgress(bankId, res.progress || {}),
+        access: res.access || null
+      };
+      setCachedQBank(bankId, { indexOnly: true, updatedAt: effectiveUpdated, questions: idx });
     }
     if (!cachedQBanks[bankId].questions.length) cachedQBanks[bankId]._fullEmpty = true;
     return cachedQBanks[bankId];
@@ -2532,7 +3277,7 @@
         area.innerHTML = `<div class="qbb-page"><div class="qbb-card" style="text-align:center;">
           <h2 style="margin-bottom:8px;">Could not load this bank</h2>
           <p class="qbb-help">${cqEsc((e && e.message) || "Please try again.")}</p>
-          <button type="button" class="qbb-back" onclick="window.openQBank()">Back to home</button>
+          <button type="button" class="qbb-back" onclick="window.qbankBankHome()">Back to home</button>
         </div></div>`;
         return;
       }
@@ -2558,9 +3303,9 @@
     const topicTree = qblockTopicTree(qblockActiveQuestions());
     const defaultCount = total > 0 ? Math.min(40, total) : 40;
     window.__qbankBuilder = {
-      mode: opts.mode === "tutor" ? "tutor" : "exam",
+      mode: opts.mode === "exam" ? "exam" : "tutor",
       count: defaultCount,
-      timed: opts.mode === "tutor" ? false : (opts.timed !== false),
+      timed: opts.mode === "exam" ? (opts.timed !== false) : false,
       minutes: Math.max(1, Math.ceil(defaultCount * 1.5)),
       subjects: preset,
       topics: [],
@@ -2597,7 +3342,7 @@
     area.innerHTML = `
       <div class="qbb-page">
         <div class="qbb-top">
-          <button type="button" class="qbb-back" onclick="window.openQBank()"><i data-lucide="arrow-left"></i> Back to home</button>
+          <button type="button" class="qbb-back" onclick="window.qbankBankHome()"><i data-lucide="arrow-left"></i> Back to home</button>
           <span class="qbb-kicker">${isPrep ? "Past-exam tests" : "USMLE-style tests"}</span>
         </div>
         <h1 class="qbb-title">${isPrep ? "Create an exam-prep test" : "Create a study test"}</h1>
@@ -2837,26 +3582,41 @@
     if (total && !b.total) b.total = total;
   };
 
-  window.qbankBuilderStart = function() {
+  window.qbankBuilderStart = async function() {
     const b = window.__qbankBuilder;
-    if (!b) return;
+    if (!b || b._loadingBatch) return;
     let pool = qblockBuilderPool();
     if (!pool.length) {
       if (window.qbankToast) window.qbankToast("No questions match these filters.", true);
       return;
     }
-    const count = Math.max(1, Math.min(parseInt(b.count, 10) || 1, pool.length));
+    const count = Math.max(1, Math.min(parseInt(b.count, 10) || 1, QBLOCK_MAX_QUESTIONS, pool.length));
     if (b.random) pool = qblockShuffle(pool);
-    const questions = pool.slice(0, count);
+    const chosenIds = pool.slice(0, count).map(q => q.id).filter(Boolean);
+    const bankId = b.sourceBankId || currentQBankId || (window.db && window.db.selectedQBankId);
     const minutes = Math.max(1, Math.min(300, parseInt(b.minutes, 10) || 60));
-    window.qbankStartBlock({
-      bankId: b.sourceBankId || currentQBankId || (window.db && window.db.selectedQBankId),
-      bankName: qblockBankName(),
-      mode: b.mode,
-      questions,
-      timeLimitSec: b.timed ? minutes * 60 : null,
-      filters: { subjects: [...b.subjects], topics: b.topics.map(qblockTopicPathFromKey).filter(p => p.length), random: !!b.random },
-    });
+    b._loadingBatch = true;
+    qblockShowGeneratingOverlay(count, b.mode);
+    try {
+      const questions = await window.qbankFetchEncryptedBatch(bankId, chosenIds);
+      if (!questions.length) {
+        if (window.qbankToast) window.qbankToast("Could not load encrypted test questions.", true);
+        return;
+      }
+      window.qbankStartBlock({
+        bankId,
+        bankName: qblockBankName(),
+        mode: b.mode,
+        questions,
+        timeLimitSec: b.timed ? minutes * 60 : null,
+        filters: { subjects: [...b.subjects], topics: b.topics.map(qblockTopicPathFromKey).filter(p => p.length), random: !!b.random },
+      });
+    } catch (e) {
+      if (window.qbankToast) window.qbankToast((e && e.message) || "Failed to load encrypted test batch.", true);
+    } finally {
+      b._loadingBatch = false;
+      qblockHideGeneratingOverlay();
+    }
   };
 
   // --- Block-only practice: builder, saved blocks, and history ---
@@ -3273,7 +4033,7 @@
     area.innerHTML = `
       <div class="qbc-page">
         <div class="qbc-top">
-          <button type="button" class="qbc-back" onclick="window.openQBank()"><i data-lucide="arrow-left" aria-hidden="true"></i> Back to home</button>
+          <button type="button" class="qbc-back" onclick="window.qbankBankHome()"><i data-lucide="arrow-left" aria-hidden="true"></i> Back to home</button>
           <span class="qbc-kicker">${isPrep ? "Past-exam tests" : "QBank tests"}</span>
         </div>
         <div class="qbc-heading">
@@ -3282,12 +4042,10 @@
             <p class="qbc-sub">Choose a test mode and a path from ${cqEsc(sourceMeta.name || qblockBankName())}.</p>
           </div>
           <div class="qbc-source-row">
-            <label class="qbc-source-field" for="qbc-source">
+            <div class="qbc-source-field qbc-source-static">
               <span>Question bank</span>
-              <select id="qbc-source" class="qbc-source-select" onchange="window.qbcSourceChange(this.value)">
-                ${qblockBuilderSourceOptions(state)}
-              </select>
-            </label>
+              <b>${cqEsc(sourceMeta.name || qblockBankName())}</b>
+            </div>
           </div>
         </div>
         ${qblockTabsHtml("builder")}
@@ -3688,35 +4446,119 @@
     });
   };
 
-  window.qbcGenerate = function() {
+  function qblockShowGeneratingOverlay(count, mode) {
+    qblockHideGeneratingOverlay();
+    if (!document.getElementById("qbc-gen-overlay-style")) {
+      const st = document.createElement("style");
+      st.id = "qbc-gen-overlay-style";
+      st.textContent = `
+        #qbc-generating-overlay {
+          position: fixed;
+          inset: 0;
+          z-index: 12000;
+          background: rgba(248, 250, 252, 0.92);
+          backdrop-filter: blur(6px);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 24px;
+        }
+        .qbc-gen-card {
+          background: #ffffff;
+          border: 1px solid #e2e8f0;
+          border-radius: 16px;
+          padding: 32px 36px;
+          max-width: 380px;
+          width: 100%;
+          text-align: center;
+          box-shadow: 0 20px 45px rgba(15, 23, 42, 0.08);
+        }
+        .qbc-gen-spinner {
+          width: 44px;
+          height: 44px;
+          margin: 0 auto 18px;
+          border-radius: 9999px;
+          border: 3px solid #e2e8f0;
+          border-top-color: #0e7c86;
+          animation: qbcGenSpin 0.75s linear infinite;
+        }
+        @keyframes qbcGenSpin {
+          to { transform: rotate(360deg); }
+        }
+      `;
+      document.head.appendChild(st);
+    }
+    const overlay = document.createElement("div");
+    overlay.id = "qbc-generating-overlay";
+    overlay.setAttribute("role", "status");
+    overlay.setAttribute("aria-live", "polite");
+    const modeLabel = mode === "tutor" ? "Tutor mode" : "Timed exam";
+    const qLabel = count === 1 ? "1 question" : `${count} questions`;
+    overlay.innerHTML = `
+      <div class="qbc-gen-card">
+        <div class="qbc-gen-spinner"></div>
+        <div style="font-size:16px;font-weight:700;color:#0f172a;margin-bottom:6px;">Preparing your test…</div>
+        <div style="font-size:13px;color:#64748b;line-height:1.5;">Loading ${cqEsc(qLabel)} (${cqEsc(modeLabel)})</div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+  }
+
+  function qblockHideGeneratingOverlay() {
+    const existing = document.getElementById("qbc-generating-overlay");
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+  }
+
+  window.qbcGenerate = async function() {
     const state = window.__qblockBuilderV2;
-    if (!state) return;
+    if (!state || state._generating) return;
     const data = qblockBuilderData();
     if (!data.pool.length) {
       if (window.qbankToast) window.qbankToast("No questions match these filters.", true);
       return;
     }
     const count = Math.max(1, Math.min(state.count, QBLOCK_MAX_QUESTIONS, data.pool.length));
-    const questions = qblockShuffle(data.pool).slice(0, count);
+    const chosenIds = qblockShuffle(data.pool).slice(0, count).map(q => q.id).filter(Boolean);
     const timeLimitSec = state.mode === "exam" ? count * QBLOCK_SECONDS_PER_QUESTION : null;
-    window.qbankStartBlock({
-      bankId: state.bankId,
-      bankName: qblockBankName(),
-      mode: state.mode,
-      questions,
-      timeLimitSec,
-      filters: {
-        subjects: [...state.subjects],
-        systems: [...state.systems],
-        subTopics: [...(state.subTopics || [])],
-        objective: state.objective || "",
-        modes: [...state.modes],
-        topicPath: Array.isArray(state.topicPath) ? [...state.topicPath] : [],
-        tag: state.tag || "",
-        random: true,
-        requestedCount: count,
-      },
-    });
+    const btn = document.getElementById("qbc-generate");
+    const labelEl = document.getElementById("qbc-generate-label");
+    const origText = labelEl ? labelEl.textContent : "";
+    state._generating = true;
+    if (btn) btn.disabled = true;
+    if (labelEl) labelEl.textContent = "Preparing test…";
+    qblockShowGeneratingOverlay(count, state.mode);
+    try {
+      const questions = await window.qbankFetchEncryptedBatch(state.bankId, chosenIds);
+      if (!questions.length) {
+        if (window.qbankToast) window.qbankToast("Could not load encrypted test questions.", true);
+        return;
+      }
+      window.qbankStartBlock({
+        bankId: state.bankId,
+        bankName: qblockBankName(),
+        mode: state.mode,
+        questions,
+        timeLimitSec,
+        filters: {
+          subjects: [...state.subjects],
+          systems: [...state.systems],
+          subTopics: [...(state.subTopics || [])],
+          objective: state.objective || "",
+          modes: [...state.modes],
+          topicPath: Array.isArray(state.topicPath) ? [...state.topicPath] : [],
+          tag: state.tag || "",
+          random: true,
+          requestedCount: count,
+        },
+      });
+    } catch (e) {
+      if (window.qbankToast) window.qbankToast((e && e.message) || "Could not prepare encrypted test.", true);
+    } finally {
+      state._generating = false;
+      qblockHideGeneratingOverlay();
+      if (btn) btn.disabled = false;
+      if (labelEl && origText) labelEl.textContent = origText;
+    }
   };
 
   async function qblockOpenBuilderScreen(opts = {}) {
@@ -3825,7 +4667,7 @@
     const count = Math.max(1, Math.min(QBLOCK_MAX_QUESTIONS, parseInt(opts.count, 10) || Math.min(QBLOCK_MAX_QUESTIONS, total || QBLOCK_MAX_QUESTIONS)));
     window.__qblockBuilderV2 = {
       bankId,
-      mode: opts.mode === "tutor" ? "tutor" : "exam",
+      mode: opts.mode === "exam" ? "exam" : "tutor",
       count,
       modes,
       objective,
@@ -3939,7 +4781,7 @@
 
     area.innerHTML = `<div class="qbh-page">
       <div class="qbh-top">
-        <button type="button" class="qbh-back" onclick="window.openQBank()"><i data-lucide="arrow-left" aria-hidden="true"></i> Back to home</button>
+        <button type="button" class="qbh-back" onclick="window.qbankBankHome()"><i data-lucide="arrow-left" aria-hidden="true"></i> Back to home</button>
         <span class="qbh-kicker">QBank history</span>
       </div>
       <div class="qbh-heading">
@@ -3990,10 +4832,15 @@
     if (window.__qbankBlock && window.__qbankBlock.active) qblockCleanup();
     qblockShowHomeShell();
     area.innerHTML = `<div class="qbc-page"><div class="qbc-panel"><div class="qbc-loading">${action === "retake" ? "Rebuilding your test…" : "Loading your test…"}</div></div></div>`;
+    const questionIds = Array.isArray(record.questionIds) ? record.questionIds.slice(0, QBLOCK_MAX_QUESTIONS) : [];
+    let questions = [];
     try {
       await qblockLoadBankQuestions(record.bankId);
+      if (questionIds.length && window.qbankFetchEncryptedBatch) {
+        questions = await window.qbankFetchEncryptedBatch(record.bankId, questionIds);
+      }
     } catch (error) {
-      if (window.qbankToast) window.qbankToast("Could not load this block's questions.", true);
+      if (window.qbankToast) window.qbankToast((error && error.message) || "Could not load this block's questions.", true);
       qblockRenderHistory();
       return;
     }
@@ -4001,10 +4848,6 @@
     const entry = cachedQBanks[record.bankId] || {};
     allQuestions = Array.isArray(entry.questions) ? entry.questions : [];
     if (entry.progress) window.qbankProgress = entry.progress;
-    const byId = {};
-    allQuestions.forEach(question => { if (question && question.id) byId[question.id] = question; });
-    const questionIds = Array.isArray(record.questionIds) ? record.questionIds : [];
-    const questions = questionIds.map(id => byId[id]).filter(Boolean);
     if (!questions.length) {
       if (window.qbankToast) window.qbankToast("The questions in this block are no longer available.", true);
       qblockRenderHistory();
@@ -4149,24 +4992,118 @@
     return currentQuestions.reduce((n, q) => n + (Array.isArray(b.answers[q.id]) && b.answers[q.id].length ? 1 : 0), 0);
   }
 
+  function qbankSyncAntiScrapeSelect() {
+    const modal = document.getElementById("qbank-modal");
+    if (!modal) return;
+    modal.classList.toggle("drm-no-select", !window.qbankHighlighterActive);
+  }
+
+  function qbankInitAntiScrape() {
+    if (!document.getElementById("qbank-drm-style")) {
+      const st = document.createElement("style");
+      st.id = "qbank-drm-style";
+      st.textContent = `
+        #qbank-modal.drm-no-select #qbank-question-content,
+        #qbank-modal.drm-no-select .qbank-option-btn,
+        #qbank-modal.drm-no-select #qbank-explanation-box {
+          -webkit-user-select: none;
+          user-select: none;
+        }
+        #qbank-modal .qbank-drm-watermark {
+          position: fixed;
+          inset: 0;
+          pointer-events: none;
+          user-select: none;
+          z-index: 9998;
+          overflow: hidden;
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          grid-template-rows: repeat(4, 1fr);
+          align-items: center;
+          justify-items: center;
+          opacity: 0.045;
+          font-size: 13px;
+          font-weight: 700;
+          letter-spacing: 0.06em;
+          color: #0f172a;
+        }
+        #qbank-modal .qbank-drm-watermark span {
+          transform: rotate(-24deg);
+          white-space: nowrap;
+        }
+        @media print {
+          #qbank-modal, #qbank-question-content, #qbank-explanation-box {
+            display: none !important;
+            visibility: hidden !important;
+          }
+        }
+      `;
+      document.head.appendChild(st);
+    }
+    const modal = document.getElementById("qbank-modal");
+    if (!modal) return;
+    qbankSyncAntiScrapeSelect();
+    if (!modal.dataset.drmBound) {
+      modal.dataset.drmBound = "1";
+      const isEditableTarget = (t) => {
+        if (!t || typeof t.closest !== "function") return false;
+        return !!t.closest("input, textarea, [contenteditable='true'], #qbank-note-editor");
+      };
+      modal.addEventListener("copy", (e) => {
+        if (!isEditableTarget(e.target)) e.preventDefault();
+      });
+      modal.addEventListener("cut", (e) => {
+        if (!isEditableTarget(e.target)) e.preventDefault();
+      });
+      modal.addEventListener("contextmenu", (e) => {
+        if (!isEditableTarget(e.target)) e.preventDefault();
+      });
+      modal.addEventListener("keydown", (e) => {
+        if (isEditableTarget(e.target)) return;
+        const mod = e.ctrlKey || e.metaKey;
+        if (!mod) return;
+        const k = String(e.key || "").toLowerCase();
+        if (k === "c" || k === "x" || k === "s" || k === "p" || k === "u") {
+          e.preventDefault();
+        }
+      });
+    }
+    let wm = modal.querySelector(".qbank-drm-watermark");
+    const u = window.firebase && firebase.auth().currentUser;
+    const label = (u && (u.email || u.uid)) ? String(u.email || u.uid) : "CuraQ Protected";
+    if (!wm) {
+      wm = document.createElement("div");
+      wm.className = "qbank-drm-watermark";
+      wm.setAttribute("aria-hidden", "true");
+      wm.innerHTML = Array.from({ length: 12 }, () => `<span>${label.replace(/[<>&]/g, "")}</span>`).join("");
+      modal.appendChild(wm);
+    }
+  }
+
   function qblockCleanup() {
     const b = window.__qbankBlock;
-    if (!b) return;
-    qblockPersistActive();
-    qblockStopTimer();
-    b.active = false;
-    window.__qbankBlock = null;
-    qblockRenderFooterBar();
-    qblockUpdateEndButton("End Session");
-    const sidebar = document.getElementById("qbank-sidebar");
-    if (sidebar) sidebar.style.display = "none";
-    window.qbankUpdateBlockTime && window.qbankUpdateBlockTime();
+    if (b) {
+      qblockPersistActive();
+      qblockStopTimer();
+      b.active = false;
+      window.__qbankBlock = null;
+      qblockRenderFooterBar();
+      qblockUpdateEndButton("End Session");
+      const sidebar = document.getElementById("qbank-sidebar");
+      if (sidebar) sidebar.style.display = "none";
+      window.qbankUpdateBlockTime && window.qbankUpdateBlockTime();
+    }
+    // Scrub decrypted stems & answers from RAM on exit so dumps/heap inspection stay empty.
+    currentQuestions = [];
+    window.currentQuestions = [];
+    window.qbankAnswerCache = {};
   }
   window.qbankBlockCleanup = qblockCleanup;
 
   window.qbankStartBlock = function(config) {
     qblockEnsureStyles();
     qblockCleanup();
+    qbankInitAntiScrape();
     const questions = Array.isArray(config.questions) ? config.questions : [];
     const timeLimitSec = config.timeLimitSec || null;
     const startedAt = Number(config.startedAt) || Date.now();
@@ -4564,7 +5501,8 @@
     if (b) {
       qblockCleanup();
       window.qbankResetSessionClock && window.qbankResetSessionClock();
-      window.openQBank();
+      if (window.qbankBankHome) window.qbankBankHome();
+      else window.openQBank();
       return;
     }
     window.qbankResetSessionClock && window.qbankResetSessionClock();
@@ -4637,6 +5575,7 @@
         }
       }
       const activeQBankId = window.db.selectedQBankId;
+      if (window.setCqBrowsingMode) window.setCqBrowsingMode(false);
 
       if (cachedQBanks[activeQBankId]) {
         await window.bootstrapAccess(); // memoized (5 min) — usually 0 HTTP
@@ -4682,41 +5621,20 @@
           try {
               const catUpdated = Number(activeQBankMeta.updatedAt) || 0;
               const idbData = await getCachedQBank(activeQBankId);
-              if (idbData && (!catUpdated || Number(idbData.updatedAt) === catUpdated) && idbData.questions && idbData.questions.length > 0) {
-                  // Questions are fresh in IndexedDB — only fetch progress (tiny, private)
-                  // + access bundle (batched: 0 extra HTTP vs standalone bootstrap).
+              if (idbData && idbData.indexOnly && (!catUpdated || Number(idbData.updatedAt) === catUpdated) && idbData.questions && idbData.questions.length > 0) {
+                  // Taxonomy index is fresh in IndexedDB — only fetch progress + access bundle.
                   const res = await apiGet("get_questions", { qbankId: activeQBankId, onlyProgress: true, includeAccess: true });
-                  cachedQBanks[activeQBankId] = { questions: idbData.questions, progress: applyLocalQueueProgress(activeQBankId, res.progress || {}) };
+                  cachedQBanks[activeQBankId] = { indexOnly: true, questions: idbData.questions, progress: applyLocalQueueProgress(activeQBankId, res.progress || {}) };
                   if (res.access) batchedAccess = res.access;
                } else {
-                  // Questions outdated or missing — download stems from the
-                  // authenticated private static endpoint (per-bank key, no
-                  // public CDN cache) + progress/access in parallel.
-                  const [staticRes, progressRes] = await Promise.all([
-                    (async () => {
-                      const headers = await window.qbankAuthHeaders();
-                      const r = await fetch(`/api/qbank_static?qbankId=${encodeURIComponent(activeQBankId)}&v=${encodeURIComponent(catUpdated)}`, { headers });
-                      const d = await r.json();
-                      if (!r.ok) throw new Error(d.error || 'Static fetch failed');
-                      let questions = d.questions || [];
-                      if (d.encryptedQuestions && window.decryptQBankPayload) {
-                        try {
-                          const jsonStr = await window.decryptQBankPayload(d.encryptedQuestions, activeQBankId);
-                          questions = JSON.parse(jsonStr);
-                        } catch(e) { console.error('DRM decryption failed', e); }
-                      }
-                      return questions;
-                    })(),
-                     apiGet("get_questions", { qbankId: activeQBankId, onlyProgress: true, includeAccess: true })
-                   ]);
-                  const questions = staticRes;
-                  const progress = progressRes.progress || {};
-                  if (progressRes.access) batchedAccess = progressRes.access;
-                  cachedQBanks[activeQBankId] = { questions, progress: applyLocalQueueProgress(activeQBankId, progress) };
-                  // Persist STEMS to IndexedDB so next visit is instant.
-                  // Answers are never persisted: they are fetched per block
-                  // via get_answers (memory only).
-                  setCachedQBank(activeQBankId, { updatedAt: catUpdated, questions });
+                  // Fetch metadata-only index + progress/access in one call (never full stems).
+                  const res = await apiGet("get_bank_index", { qbankId: activeQBankId, includeAccess: true });
+                  const index = Array.isArray(res.index) ? res.index : [];
+                  const effectiveUpdated = Number(res.updatedAt || catUpdated || 0);
+                  const progress = res.progress || {};
+                  if (res.access) batchedAccess = res.access;
+                  cachedQBanks[activeQBankId] = { indexOnly: true, questions: index, progress: applyLocalQueueProgress(activeQBankId, progress) };
+                  setCachedQBank(activeQBankId, { indexOnly: true, updatedAt: effectiveUpdated, questions: index });
                }
            } catch (e) {
                const msg = String((e && e.message) || e);
@@ -5250,7 +6168,14 @@
             </div>
           </div>
         </div>`;
-      area.innerHTML = html;
+      // Welcome now mirrors the Performance > Overall statistics surface,
+      // with a single prominent Create a test action above it.
+      try {
+        const welcomeStats = pfComputeStats(activeQBankId, activeQBankName);
+        renderWelcomeView(area, welcomeStats);
+      } catch (_) {
+        area.innerHTML = html;
+      }
 
       if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
       if (window.hideGlobalLoader) window.hideGlobalLoader();
@@ -5276,7 +6201,7 @@
     
     let html = `<div style="max-width:1400px; margin:0 auto; padding:40px 20px;">
       <div style="display:flex; align-items:center; margin-bottom:30px;">
-        <button style="background:#f8fafc; border:1px solid #e2e8f0; color:#111827; border-radius:999px; padding:8px 16px; margin-right:15px; display:flex; align-items:center; gap:8px; cursor:pointer; transition:all 0.2s;" onmouseover="this.style.background='#e2e8f0'" onmouseout="this.style.background='#f8fafc'" onclick="window.openQBank()">
+        <button style="background:#f8fafc; border:1px solid #e2e8f0; color:#111827; border-radius:999px; padding:8px 16px; margin-right:15px; display:flex; align-items:center; gap:8px; cursor:pointer; transition:all 0.2s;" onmouseover="this.style.background='#e2e8f0'" onmouseout="this.style.background='#f8fafc'" onclick="window.qbankBankHome()">
           <i data-lucide="arrow-left" style="width:16px;height:16px;"></i> Home
         </button>
         <div>
@@ -5479,13 +6404,15 @@
          const catUpdated = Number(qCat && qCat.updatedAt) || 0;
          
          const idbData = await getCachedQBank(qbankId);
-         if (idbData && (!catUpdated || Number(idbData.updatedAt) === catUpdated) && idbData.questions && idbData.questions.length > 0) {
+         if (idbData && idbData.indexOnly && (!catUpdated || Number(idbData.updatedAt) === catUpdated) && idbData.questions && idbData.questions.length > 0) {
             const res = await apiGet("get_questions", { qbankId, onlyProgress: true });
-            cachedQBanks[qbankId] = { questions: idbData.questions, progress: applyLocalQueueProgress(qbankId, res.progress || {}) };
+            cachedQBanks[qbankId] = { indexOnly: true, questions: idbData.questions, progress: applyLocalQueueProgress(qbankId, res.progress || {}) };
          } else {
-            const res = await apiGet("get_questions", { qbankId });
-            cachedQBanks[qbankId] = { questions: res.questions || [], progress: applyLocalQueueProgress(qbankId, res.progress || {}) };
-            setCachedQBank(qbankId, { updatedAt: catUpdated, questions: res.questions || [] });
+            const res = await apiGet("get_bank_index", { qbankId });
+            const index = Array.isArray(res.index) ? res.index : [];
+            const effectiveUpdated = Number(res.updatedAt || catUpdated || 0);
+            cachedQBanks[qbankId] = { indexOnly: true, questions: index, progress: applyLocalQueueProgress(qbankId, res.progress || {}) };
+            setCachedQBank(qbankId, { indexOnly: true, updatedAt: effectiveUpdated, questions: index });
          }
          
           qData = cachedQBanks[qbankId];
@@ -5710,7 +6637,7 @@
     return `<div class="cq-browser">
       <div class="cq-browser-shell">
         <div class="cq-browser-top">
-          <button type="button" class="cq-browser-back" onclick="${opts.backAction || "window.openQBank()"}">
+          <button type="button" class="cq-browser-back" onclick="${opts.backAction || "window.qbankBankHome()"}">
             <i data-lucide="arrow-left" aria-hidden="true"></i><span>${backLabel}</span>
           </button>
           <span class="cq-browser-crumb">${opts.crumb || ""}</span>
@@ -5900,7 +6827,7 @@
 
     qbankTaxonomyRender({
       backLabel: "Back to home",
-      backAction: "window.openQBank()",
+      backAction: "window.qbankBankHome()",
       crumb: `${cqEsc(activeQBankName)} · ${stats.length} objectives`,
       kicker: activeQBankName,
       title: "Educational objectives",
@@ -6250,12 +7177,18 @@
     currentIndex = firstUnsolved;
     window.currentQuestions = currentQuestions;
     window.currentIndex = currentIndex;
-    
+
     const modal = document.getElementById("qbank-modal");
     if (modal) modal.style.display = "flex";
-    
+    qbankInitAntiScrape();
+
     const sidebar = document.getElementById("qbank-sidebar");
     if (sidebar) sidebar.style.display = "flex";
+
+    // Hydrate only a 40-question encrypted window around firstUnsolved on demand.
+    if (currentQuestions.length > 0 && window.qbankLoadChunkWindow) {
+      await window.qbankLoadChunkWindow(currentQBankId, currentIndex);
+    }
 
     window.startQBankBlockClock && window.startQBankBlockClock(Date.now());
     window.qbankRenderCurrent();
@@ -6538,6 +7471,28 @@
     window.qbankSyncOptionSelected();
   };
 
+  window.qbankLoadChunkWindow = async function (bankId, index) {
+    if (!bankId || !Array.isArray(currentQuestions) || !currentQuestions.length) return;
+    const winStart = Math.floor(Math.max(0, index) / 40) * 40;
+    const winSlice = currentQuestions.slice(winStart, winStart + 40);
+    const missing = winSlice.filter(q => q && q.id && !q.text && !(q.data && Array.isArray(q.data.options)));
+    if (!missing.length || !window.qbankFetchEncryptedBatch) return;
+    const missingIds = missing.map(q => q.id);
+    if (window.__qbankWindowPending === winStart) return;
+    window.__qbankWindowPending = winStart;
+    try {
+      const stems = await window.qbankFetchEncryptedBatch(bankId, missingIds);
+      const byId = new Map(stems.map(s => [s.id, s]));
+      for (let i = winStart; i < Math.min(currentQuestions.length, winStart + 40); i++) {
+        const cur = currentQuestions[i];
+        if (cur && byId.has(cur.id)) currentQuestions[i] = byId.get(cur.id);
+      }
+      window.currentQuestions = currentQuestions;
+    } finally {
+      if (window.__qbankWindowPending === winStart) window.__qbankWindowPending = null;
+    }
+  };
+
   window.qbankRenderCurrent = function () {
     const area = document.getElementById("qbank-question-area");
     const block = window.__qbankBlock;
@@ -6555,7 +7510,7 @@
         area.innerHTML = `<div style="padding:60px; text-align:center;">
           <i data-lucide="check-circle" style="width:64px; height:64px; color:var(--accent-cyan); margin-bottom:20px;"></i>
           <h2>You have completed all questions in this session!</h2>
-          <button class="btn-action primary" style="margin-top:20px; padding:12px 24px;" onclick="window.openQBank()">Return to QBank Home</button>
+          <button class="btn-action primary" style="margin-top:20px; padding:12px 24px;" onclick="window.qbankBankHome()">Return to QBank Home</button>
         </div>`;
         if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
         window.qbankEnhanceImages && window.qbankEnhanceImages(document.getElementById("qbank-modal"));
@@ -6564,6 +7519,17 @@
     }
     
     const q = currentQuestions[currentIndex];
+    if (q && q.id && !q.text && !(q.data && Array.isArray(q.data.options)) && window.qbankFetchEncryptedBatch) {
+      if (area) {
+        area.innerHTML = `<div style="padding:48px;text-align:center;color:var(--text-muted,#64748b);font-size:14px;">Loading question…</div>`;
+      }
+      window.qbankLoadChunkWindow(currentQBankId, currentIndex).then(() => {
+        window.qbankRenderCurrent();
+      }).catch((err) => {
+        if (area) area.innerHTML = `<div style="padding:48px;text-align:center;color:#dc2626;font-size:14px;">${(err && err.message) || "Failed to load question batch."}</div>`;
+      });
+      return;
+    }
     const data = q.data || {};
     
     const correctIndices = Array.isArray(data.correctIndices) ? data.correctIndices : (data.correctOptionIndex !== undefined ? [data.correctOptionIndex] : []);
@@ -6579,7 +7545,7 @@
     if (data.options) {
       // Get peer stats for this question (hidden during a timed block)
       const peerStats = !blockExam && window.qbankPeerStats && window.qbankPeerStats[q.id] || null;
-      const peerThreshold = window.qbankPeerThreshold || 50;
+      const peerThreshold = window.qbankPeerThreshold || 5;
       const isAdmin = window.isAdminCache || false;
       const showPeerStats = peerStats && peerStats.total >= peerThreshold;
       
@@ -7013,11 +7979,11 @@
     // Use the cached threshold (loaded once per session). The old code
     // refetched it on EVERY question render = 1 Firestore read per question.
     if (!window.qbankPeerThreshold) {
-      window.qbankPeerThreshold = 50;
+      window.qbankPeerThreshold = 5;
       if (window._loadPeerThreshold) window._loadPeerThreshold();
     }
 
-    const peerThreshold = window.qbankPeerThreshold || 50;
+    const peerThreshold = window.qbankPeerThreshold || 5;
     const isAdmin = window.isAdminCache || false;
     
     // Threshold + denominator use `total` (server increments it blindly per
@@ -7066,10 +8032,9 @@
   // Now the vote queues in IDB (survives tab close, first vote per question
   // wins) and flushes in batches of ≤50 via batch_log_peer_votes — blind
   // increments in ONE commit, 0 reads, ~10x fewer write requests.
-  // KILL SWITCH — peer stats fully disabled for now (0 reads + 0 writes).
-  // Re-enable by setting true (server batch endpoint no-ops too, so even
-  // stale cached clients can't write while this is false).
-  const PEER_STATS_ENABLED = false;
+  // Peer stats enabled: answers are queued + flushed to questionStats, and
+  // anonymous aggregates are read back for peer percentages / percentiles.
+  const PEER_STATS_ENABLED = true;
   const PEER_OUTBOX_KEY = "peer_votes_outbox:v1";
   const PEER_FLUSH_AT = 10;
   const PEER_MAX_OUTBOX = 500;
@@ -7240,7 +8205,7 @@
       const backgroundRefresh = () => {
         fetch('/api/qbank?action=get_peer_stats_threshold')
           .then(res => res.json())
-          .then(data => persistThreshold(data.threshold || 50))
+          .then(data => persistThreshold(data.threshold || 5))
           .catch(() => {});
       };
       // Fast path: forever-cache seeds instantly (sync localStorage with
@@ -7272,20 +8237,20 @@
       window.__peerThresholdPromise = fetch('/api/qbank?action=get_peer_stats_threshold')
         .then(res => res.json())
         .then(data => {
-          persistThreshold(data.threshold || 50);
+          persistThreshold(data.threshold || 5);
           console.log('[peer-stats] threshold loaded:', window.qbankPeerThreshold);
           return window.qbankPeerThreshold;
         })
         .catch(err => {
           console.warn('Failed to load peer threshold:', err);
-          window.qbankPeerThreshold = window.qbankPeerThreshold || 50;
+          window.qbankPeerThreshold = window.qbankPeerThreshold || 5;
           return window.qbankPeerThreshold;
         })
         .finally(() => { window.__peerThresholdPromise = null; });
       return window.__peerThresholdPromise;
     } catch (e) {
       console.warn('Error loading peer threshold:', e);
-      window.qbankPeerThreshold = window.qbankPeerThreshold || 50;
+      window.qbankPeerThreshold = window.qbankPeerThreshold || 5;
       return Promise.resolve(window.qbankPeerThreshold);
     }
   }
@@ -7614,6 +8579,7 @@
 
   window.qbankToggleHighlighter = function() {
       window.qbankHighlighterActive = !window.qbankHighlighterActive;
+      qbankSyncAntiScrapeSelect();
       window.qbankRenderChrome();
       if (window.qbankHighlighterActive) {
           qbankToastSafe("Highlighter on. Select text in the question to highlight it.");
@@ -8479,7 +9445,9 @@
     }
   };
 
-  window.openPerformance = function() {
+  window.openPerformance = function(tab) {
+      // Opening Performance always reveals its sub-sections again.
+      if (window.togglePerformanceSubnav) window.togglePerformanceSubnav(false);
       if (window.hideAllMainViews) window.hideAllMainViews();
       
       const pv = document.getElementById("performance-view");
@@ -8489,17 +9457,877 @@
 
       // Update active nav class
       if (window.setQBankNav) window.setQBankNav('performance');
+      if (window.toggleQBankNav) window.toggleQBankNav(false);
 
-      if (window.innerWidth < 1024 && typeof window.toggleSidebar === 'function') {
-          // Close mobile sidebar if needed
-      }
-
+      if (['overall', 'reports', 'graphs'].indexOf(tab) !== -1) pfActiveTab = tab;
       renderPerformanceView();
   };
 
   let performanceChartInstance = null;
 
+  // ─────────────────────────────────────────────────────────────────────────
+  // Performance workspace — Overall / Reports / Graphs
+  // CuraQ teal identity, fully data-driven from the active bank + test history.
+  // ─────────────────────────────────────────────────────────────────────────
+  let pfActiveTab = 'overall';
+  let pfCurrentStats = null;
+  let pfCharts = {};
+  const pfReportState = {
+    dimension: 'subjects',
+    sort: 'score',
+    columns: { correct: true, incorrect: true, omitted: true },
+    search: '',
+    page: 1,
+    perPage: 10,
+    expanded: {}
+  };
+
+  const PF_ICONS = {
+    overall: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
+    graphs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V9m6 10V5m6 14v-7m4 7H2"/></svg>'
+  };
+  const PF_SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
+  const PF_REFRESH_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>';
+  const PF_EMPTY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V9m6 10V5m6 14v-7"/><path d="M2 21h20"/></svg>';
+
+  function pfEsc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function pfJs(s) {
+    return pfEsc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+  }
+  function pfNum(n) { return Number(n || 0).toLocaleString(); }
+  function pf1(n) { return (Number(n) || 0).toFixed(1); }
+  function pfNewGroup() {
+    return { total: 0, answered: 0, correct: 0, incorrect: 0, omitted: 0, marked: 0, timeMs: 0, children: {} };
+  }
+
+  function pfAddToGroup(group, q, progress, childName) {
+    group.total++;
+    let child = null;
+    if (childName) {
+      if (!group.children[childName]) group.children[childName] = pfNewGroup();
+      child = group.children[childName];
+      child.total++;
+    }
+    const p = progress[q.id];
+    if (!p) return;
+    if (p.omitted) {
+      group.omitted++;
+      if (child) child.omitted++;
+    }
+    if (p.correct === undefined && !p.omitted) return;
+    group.answered++;
+    if (child) child.answered++;
+    if (p.correct) { group.correct++; if (child) child.correct++; }
+    else { group.incorrect++; if (child) child.incorrect++; }
+    if (p.marked) { group.marked++; if (child) child.marked++; }
+    const t = Number(p.timeTakenMs) || 0;
+    if (t > 0) { group.timeMs += t; if (child) child.timeMs += t; }
+  }
+
+  function pfGroupKey(data, dimension) {
+    if (dimension === 'systems') {
+      return String(data.organSystem || data.organ_system || data.subject || data.subcategory || 'Uncategorized');
+    }
+    if (dimension === 'topics') {
+      return String(data.chapter || data.subTopic || data.subtopic || data.sub_topic || data.topic || 'Uncategorized');
+    }
+    return String(data.subject || data.organSystem || data.organ_system || data.subcategory || 'Uncategorized');
+  }
+  function pfChildKey(data) {
+    return String(data.chapter || data.subTopic || data.subtopic || data.sub_topic || data.topic || '');
+  }
+
+  function pfComputeStats(qbankId, qbankName) {
+    const entry = cachedQBanks[qbankId];
+    const questions = (entry && entry.questions) || [];
+    const progress = (entry && entry.progress) || window.qbankProgress || {};
+    const stats = pfNewGroup();
+    const dims = { subjects: {}, systems: {}, topics: {} };
+
+    questions.forEach(q => {
+      const data = (q && q.data) || {};
+      pfAddToGroup(stats, q, progress, '');
+      ['subjects', 'systems', 'topics'].forEach(dim => {
+        const key = pfGroupKey(data, dim);
+        if (key === 'Uncategorized' && dim !== 'subjects') return;
+        if (!dims[dim][key]) dims[dim][key] = pfNewGroup();
+        pfAddToGroup(dims[dim][key], q, progress, pfChildKey(data));
+      });
+    });
+
+    let tests = [];
+    try { tests = qblockReadHistory() || []; } catch (_) { tests = []; }
+    const testsCompleted = tests.filter(r => r && r.status === 'completed').length;
+    const testsSuspended = tests.filter(r => r && r.status !== 'completed').length;
+
+    return {
+      qbankId: qbankId,
+      qbankName: qbankName,
+      stats: stats,
+      dims: dims,
+      score: stats.answered > 0 ? Math.round((stats.correct / stats.answered) * 100) : 0,
+      used: stats.total > 0 ? Math.round((stats.answered / stats.total) * 1000) / 10 : 0,
+      avgTimeSec: stats.answered > 0 ? Math.round(stats.timeMs / stats.answered / 1000) : 0,
+      testsCreated: tests.length,
+      testsCompleted: testsCompleted,
+      testsSuspended: testsSuspended,
+      percentCorrect: stats.answered > 0 ? (stats.correct / stats.answered) * 100 : 0
+    };
+  }
+
+  // Normal-CDF estimate against a fixed reference distribution (mean 66, sd 9).
+  function pfErf(x) {
+    const sign = x < 0 ? -1 : 1;
+    x = Math.abs(x);
+    const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
+    const t = 1 / (1 + p * x);
+    const y = 1 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.exp(-x * x);
+    return sign * y;
+  }
+  function pfPercentile(score) {
+    const cdf = 0.5 * (1 + pfErf((Number(score) - 66) / (9 * Math.SQRT2)));
+    return Math.max(1, Math.min(99, Math.round(cdf * 100)));
+  }
+  function pfOrdinal(n) {
+    const v = Number(n) || 0;
+    const mod100 = v % 100;
+    if (mod100 >= 11 && mod100 <= 13) return v + 'th';
+    return v + ({ 1: 'st', 2: 'nd', 3: 'rd' }[v % 10] || 'th');
+  }
+
+  function pfDestroyCharts() {
+    Object.keys(pfCharts).forEach(k => { try { pfCharts[k].destroy(); } catch (_) {} });
+    pfCharts = {};
+  }
+
+  function pfAnimateDonuts() {
+    document.querySelectorAll('.pf-scope .pf-donut-value').forEach(c => {
+      c.style.strokeDashoffset = c.getAttribute('data-offset');
+    });
+  }
+
+  function pfUpdateSidebarSubnav() {
+    document.querySelectorAll('#performance-subnav a[data-path]').forEach(a => {
+      a.classList.toggle('pf-nav-active', a.getAttribute('data-path') === 'perf-' + pfActiveTab);
+    });
+  }
+
+  function pfDonut(pct, color, label) {
+    const r = 58, circ = 2 * Math.PI * r;
+    const value = Math.max(0, Math.min(100, Number(pct) || 0));
+    const offset = circ * (1 - value / 100);
+    return `
+      <div class="pf-donut">
+        <svg viewBox="0 0 140 140" aria-hidden="true">
+          <circle class="pf-donut-track" cx="70" cy="70" r="${r}"></circle>
+          <circle class="pf-donut-value" cx="70" cy="70" r="${r}" stroke="${color}"
+                  stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${circ.toFixed(2)}"
+                  data-offset="${offset.toFixed(2)}"></circle>
+        </svg>
+        <div class="pf-donut-center">
+          <div class="pf-donut-num">${pf1(value)}%</div>
+          <div class="pf-donut-label">${pfEsc(label)}</div>
+        </div>
+      </div>`;
+  }
+
+  function pfRow(label, value, dotColor) {
+    return `
+      <div class="pf-stat-row">
+        <span class="pf-stat-label">${dotColor ? `<i class="pf-dot" style="background:${dotColor}"></i>` : ''}${pfEsc(label)}</span>
+        <span class="pf-pill">${pfEsc(value)}</span>
+      </div>`;
+  }
+
+  function pfRenderOverall(s, opts) {
+    opts = opts || {};
+    const chartId = opts.chartId || 'pfBellChart';
+    const peerHostId = opts.peerHostId || 'pfPeerSummary';
+    const showEp = opts.showEp !== false;
+    const st = s.stats;
+    const percentile = pfPercentile(s.score);
+    const unused = Math.max(0, st.total - st.answered);
+    return `
+      <section class="pf-panel">
+        <div class="pf-section-head">Statistics</div>
+        <div class="pf-stats-grid">
+          <div class="pf-donuts">
+            ${pfDonut(s.percentCorrect, 'var(--pf-good)', 'Correct')}
+            ${pfDonut(s.used, 'var(--pf-primary)', 'Used')}
+          </div>
+          <div class="pf-stat-col">
+            <div class="pf-stat-group">
+              <h3>Your Score</h3>
+              ${pfRow('Total Correct', pfNum(st.correct), 'var(--pf-good)')}
+              ${pfRow('Total Incorrect', pfNum(st.incorrect), 'var(--pf-bad)')}
+              ${pfRow('Total Omitted', pfNum(st.omitted), 'var(--pf-faint)')}
+            </div>
+            <div class="pf-stat-group">
+              <h3>QBank Usage</h3>
+              ${pfRow('Used Questions', pfNum(st.answered))}
+              ${pfRow('Unused Questions', pfNum(unused))}
+              ${pfRow('Total Questions', pfNum(st.total))}
+            </div>
+          </div>
+          <div class="pf-stat-col">
+            <div class="pf-stat-group">
+              <h3>Answer Changes</h3>
+              ${pfRow('Correct to Incorrect', '0')}
+              ${pfRow('Incorrect to Correct', '0')}
+              ${pfRow('Incorrect to Incorrect', '0')}
+            </div>
+            <div class="pf-stat-group">
+              <h3>Test Count</h3>
+              ${pfRow('Tests Created', pfNum(s.testsCreated))}
+              ${pfRow('Tests Completed', pfNum(s.testsCompleted))}
+              ${pfRow('Suspended Tests', pfNum(s.testsSuspended))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="pf-lower-grid">
+        <section class="pf-panel">
+          <div class="pf-section-head">Score Distribution <small>reference curve</small></div>
+          <div class="pf-curve-canvas-wrap"><canvas id="${chartId}"></canvas></div>
+        </section>
+        <section class="pf-panel">
+          <div class="pf-section-head">Percentile Rank</div>
+          <div class="pf-percentile-row">
+            <span class="pf-pr-label"><i class="pf-dot" style="background:var(--pf-good)"></i>Your Score <span class="pf-rank" id="${peerHostId}-rank">(${pfOrdinal(percentile)} rank)</span></span>
+            <span class="pf-pr-value">${pf1(s.percentCorrect)}%</span>
+          </div>
+          <div class="pf-percentile-row">
+            <span class="pf-pr-label"><i class="pf-dot" style="background:var(--pf-primary)"></i>Median Score <span class="pf-rank">(48th rank)</span></span>
+            <span class="pf-pr-value">66.0%</span>
+          </div>
+          <div class="pf-percentile-row pf-muted-row">
+            <span class="pf-pr-label">Your Avg. Time</span>
+            <span class="pf-pr-value">${s.avgTimeSec > 0 ? s.avgTimeSec + 's' : 'Not Available yet'}</span>
+          </div>
+          <div class="pf-percentile-row">
+            <span class="pf-pr-label">Other's Avg. Time (sec)</span>
+            <span class="pf-pr-value">64</span>
+          </div>
+          <div id="${peerHostId}" class="pf-peer-host">
+            <div class="pf-percentile-row pf-muted-row"><span class="pf-pr-label">Peer answers</span><span class="pf-pr-value">Loading…</span></div>
+          </div>
+          <span class="pf-hint">More is better. Percentile and median use live peer answers when available, otherwise a fixed reference distribution.</span>
+        </section>
+      </div>
+
+      ${showEp ? `<details class="pf-panel pf-ep-shell" id="pf-ep-shell">
+        <summary>Exam Prep Breakdown <svg class="pf-ep-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary>
+        <div class="pf-ep-body"><div id="ep-performance-section"><div class="text-center p-8" style="color:var(--pf-muted);">Loading exam-prep stats…</div></div></div>
+      </details>` : ''}`;
+  }
+
+  function pfBuildBell(s, chartId, chartKey) {
+    if (!window.Chart) return;
+    const el = document.getElementById(chartId || 'pfBellChart');
+    if (!el) return;
+    const mean = 66, sd = 9;
+    const labels = [], values = [];
+    for (let x = 0; x <= 100; x++) {
+      labels.push(String(x));
+      values.push(Math.exp(-0.5 * Math.pow((x - mean) / sd, 2)));
+    }
+    const marks = {
+      median: mean,
+      score: Math.max(0, Math.min(100, s.score)),
+      medianRank: 48,
+      userRank: pfPercentile(s.score)
+    };
+    const plugin = {
+      id: 'pfBellMarks',
+      afterDatasetsDraw(chart) {
+        const ctx = chart.ctx, area = chart.chartArea, xs = chart.scales.x;
+        if (!area || !xs) return;
+        const meta = chart.getDatasetMeta(0);
+        const px = v => xs.getPixelForValue(Math.max(0, Math.min(100, Math.round(v))));
+        ctx.save();
+        const mx = px(marks.median);
+        ctx.beginPath();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = '#0e7c86';
+        ctx.lineWidth = 1.5;
+        ctx.moveTo(mx, area.top + 16);
+        ctx.lineTo(mx, area.bottom);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#0e7c86';
+        ctx.font = '700 10px Inter, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillText(marks.medianRank + 'th', mx - 7, area.top + 10);
+
+        const ux = px(marks.score);
+        const point = meta && meta.data[Math.round(marks.score)];
+        const uy = point ? point.y : area.bottom - 8;
+        ctx.beginPath();
+        ctx.arc(ux, uy, 6, 0, Math.PI * 2);
+        ctx.fillStyle = '#10b981';
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#fff';
+        ctx.stroke();
+        const close = Math.abs(ux - mx) < 110;
+        ctx.fillStyle = '#10b981';
+        ctx.textAlign = close ? 'left' : 'center';
+        ctx.fillText('You · ' + marks.userRank + 'th', close ? ux + 9 : ux, close ? uy - 4 : uy - 13);
+        ctx.restore();
+      }
+    };
+    pfCharts[chartKey || 'bell'] = new Chart(el.getContext('2d'), {
+      type: 'line',
+      data: {
+        labels: labels,
+        datasets: [{
+          data: values,
+          borderColor: '#0e7c86',
+          backgroundColor: 'rgba(14,124,134,0.10)',
+          borderWidth: 2,
+          pointRadius: 0,
+          pointHoverRadius: 0,
+          fill: true,
+          tension: 0.4
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: { duration: 900, easing: 'easeOutQuart' },
+        layout: { padding: { top: 16 } },
+        scales: {
+          x: { grid: { display: false }, border: { display: false }, ticks: { display: false } },
+          y: { display: false, min: 0, max: 1.15 }
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            displayColors: false,
+            backgroundColor: '#0a3d4a',
+            cornerRadius: 8,
+            padding: 10,
+            callbacks: {
+              title: items => 'Score: ' + items[0].label + '%',
+              label: () => 'Reference distribution'
+            }
+          }
+        }
+      },
+      plugins: [plugin]
+    });
+  }
+
+  // Aggregate anonymous peer votes for the questions this user answered.
+  // Bounded sample keeps this cheap; loadPeerStats already layers memory/IDB
+  // caching on top of the shared CDN endpoint.
+  function pfLoadPeerSummary(s, hostId) {
+    const host = document.getElementById(hostId);
+    if (!host || !window.loadPeerStats) return;
+    const entry = cachedQBanks[s.qbankId];
+    const questions = (entry && entry.questions) || [];
+    const progress = (entry && entry.progress) || {};
+    const answered = questions.filter(q => q && q.id && progress[q.id] && progress[q.id].correct !== undefined);
+    if (!answered.length) {
+      host.innerHTML = '<div class="pf-percentile-row pf-muted-row"><span class="pf-pr-label">Peer answers</span><span class="pf-pr-value">Not available yet</span></div>';
+      return;
+    }
+    const sample = answered.slice(0, 12);
+    // Force a fresh read here: the dashboard is opened rarely, and the public
+    // endpoint is CDN-shared, so this stays cheap while avoiding 3-day-stale
+    // IDB aggregates in the percentile panel.
+    Promise.all(sample.map(q => window.loadPeerStats(q.id, { force: true }).catch(() => null))).then(results => {
+      if (!document.getElementById(hostId)) return; // navigated away
+      let peerTotal = 0, peerCorrect = 0, peerQuestions = 0;
+      results.forEach((stats, i) => {
+        if (!stats || !stats.total) return;
+        const q = sample[i];
+        const data = (q && q.data) || {};
+        const correctIndices = Array.isArray(data.correctIndices)
+          ? data.correctIndices
+          : (data.correctOptionIndex !== undefined ? [data.correctOptionIndex] : []);
+        let right = 0;
+        correctIndices.forEach(idx => { right += Number((stats.userCounts || {})[idx] || 0); });
+        peerCorrect += right;
+        peerTotal += Number(stats.total) || 0;
+        peerQuestions++;
+      });
+      if (!peerTotal || !peerQuestions) {
+        host.innerHTML = '<div class="pf-percentile-row pf-muted-row"><span class="pf-pr-label">Peer answers</span><span class="pf-pr-value">Not available yet</span></div>';
+        return;
+      }
+      const peerWrong = Math.max(0, peerTotal - peerCorrect);
+      const peerAccuracy = (peerCorrect / peerTotal) * 100;
+      const cdf = 0.5 * (1 + pfErf((s.percentCorrect - peerAccuracy) / (12 * Math.SQRT2)));
+      const peerPercentile = Math.max(1, Math.min(99, Math.round(cdf * 100)));
+      const rankEl = document.getElementById(hostId + '-rank');
+      if (rankEl) rankEl.textContent = '(' + pfOrdinal(peerPercentile) + ' rank)';
+      host.innerHTML = `
+        <div class="pf-percentile-row"><span class="pf-pr-label"><i class="pf-dot" style="background:var(--pf-good)"></i>Peers answered right</span><span class="pf-pr-value">${pfNum(peerCorrect)}</span></div>
+        <div class="pf-percentile-row"><span class="pf-pr-label"><i class="pf-dot" style="background:var(--pf-bad)"></i>Peers answered wrong</span><span class="pf-pr-value">${pfNum(peerWrong)}</span></div>
+        <div class="pf-percentile-row"><span class="pf-pr-label">Your percentile vs peers</span><span class="pf-pr-value">${pfOrdinal(peerPercentile)} <span class="pf-rank">(${peerQuestions} ${peerQuestions === 1 ? 'question' : 'questions'})</span></span></div>`;
+    }).catch(() => {
+      if (document.getElementById(hostId)) {
+        host.innerHTML = '<div class="pf-percentile-row pf-muted-row"><span class="pf-pr-label">Peer answers</span><span class="pf-pr-value">Not available yet</span></div>';
+      }
+    });
+  }
+
+  function pfReportRows(s) {
+    const map = s.dims[pfReportState.dimension] || {};
+    let rows = Object.keys(map).map(name => {
+      const g = map[name];
+      return {
+        name: name,
+        total: g.total, answered: g.answered, correct: g.correct,
+        incorrect: g.incorrect, omitted: g.omitted, marked: g.marked,
+        children: g.children,
+        score: g.answered > 0 ? (g.correct / g.answered) * 100 : 0
+      };
+    });
+    const query = pfReportState.search.trim().toLowerCase();
+    if (query) rows = rows.filter(r => r.name.toLowerCase().indexOf(query) !== -1);
+    const sort = pfReportState.sort;
+    rows.sort((a, b) => {
+      if (sort === 'name') return a.name.localeCompare(b.name);
+      if (sort === 'usage') return b.answered - a.answered || b.score - a.score;
+      if (sort === 'correct') return b.correct - a.correct || b.score - a.score;
+      if (sort === 'incorrect') return b.incorrect - a.incorrect || b.score - a.score;
+      if (sort === 'omitted') return b.omitted - a.omitted || b.answered - a.answered;
+      return b.score - a.score || b.answered - a.answered;
+    });
+    return rows;
+  }
+
+  function pfReportTableHtml(s) {
+    const rows = pfReportRows(s);
+    const cols = pfReportState.columns;
+    const perPage = pfReportState.perPage === 0 ? Math.max(1, rows.length) : pfReportState.perPage;
+    const pages = Math.max(1, Math.ceil(rows.length / perPage));
+    if (pfReportState.page > pages) pfReportState.page = pages;
+    const page = pfReportState.page;
+    const visible = rows.slice((page - 1) * perPage, page * perPage);
+
+    const th = (key, label, numeric) => `<th class="${numeric ? 'pf-num' : ''}" onclick="window.pfSortReport('${key}')">${label}${pfReportState.sort === key ? '<span class="pf-sort-caret">▼</span>' : ''}</th>`;
+    let html = `
+      <div class="pf-table-wrap">
+        <table class="pf-table">
+          <thead><tr>
+            ${th('name', 'Name', false)}
+            ${th('usage', 'Usage', true)}
+            ${cols.correct ? th('correct', 'Correct', true) : ''}
+            ${cols.incorrect ? th('incorrect', 'Incorrect', true) : ''}
+            ${cols.omitted ? th('omitted', 'Omitted', true) : ''}
+          </tr></thead>
+          <tbody>`;
+
+    if (visible.length === 0) {
+      html += `<tr><td colspan="${1 + 1 + (cols.correct ? 1 : 0) + (cols.incorrect ? 1 : 0) + (cols.omitted ? 1 : 0)}"><div class="pf-empty">${PF_EMPTY_ICON}<div>No ${pfEsc(pfReportState.dimension)} match your filters.</div></div></td></tr>`;
+    }
+
+    visible.forEach((r, i) => {
+      const barPct = r.answered > 0 ? (r.correct / r.answered) * 100 : 0;
+      const correctPct = r.answered > 0 ? (r.correct / r.answered) * 100 : 0;
+      const incorrectPct = r.answered > 0 ? (r.incorrect / r.answered) * 100 : 0;
+      const omittedPct = r.answered > 0 ? (r.omitted / r.answered) * 100 : 0;
+      const childNames = Object.keys(r.children || {});
+      const key = pfJs(r.name);
+      const isOpen = !!pfReportState.expanded[r.name];
+      html += `
+        <tr style="animation-delay:${i * 22}ms">
+          <td>
+            <div class="pf-name-cell">
+              ${childNames.length ? `<button class="pf-expand ${isOpen ? 'open' : ''}" title="Toggle breakdown" onclick="window.pfToggleRow('${key}')">${isOpen ? '×' : '+'}</button>` : '<span class="pf-expand" style="opacity:.3;cursor:default;">+</span>'}
+              <div style="min-width:0">
+                <div class="pf-name-text" title="${pfEsc(r.name)}">${pfEsc(r.name)}</div>
+                <div class="pf-mini-bar"><i style="width:${barPct.toFixed(1)}%"></i></div>
+              </div>
+            </div>
+          </td>
+          <td class="pf-num">${r.answered}/${r.total}</td>
+          ${cols.correct ? `<td class="pf-num">${r.correct} (${pf1(correctPct)}%)</td>` : ''}
+          ${cols.incorrect ? `<td class="pf-num">${r.incorrect} (${pf1(incorrectPct)}%)</td>` : ''}
+          ${cols.omitted ? `<td class="pf-num">${r.omitted} (${pf1(omittedPct)}%)</td>` : ''}
+        </tr>`;
+      if (isOpen && childNames.length) {
+        const chips = childNames
+          .map(n => ({ name: n, ...r.children[n] }))
+          .sort((a, b) => b.answered - a.answered || a.name.localeCompare(b.name))
+          .map(c => {
+            const score = c.answered > 0 ? Math.round((c.correct / c.answered) * 100) : 0;
+            const color = score >= 80 ? 'var(--pf-good)' : (score >= 50 ? 'var(--pf-primary)' : 'var(--pf-bad)');
+            return `<span class="pf-chip">${pfEsc(c.name)} · <b style="color:${color}">${score}%</b> <span>(${c.answered}/${c.total})</span></span>`;
+          }).join('');
+        html += `<tr class="pf-subrow"><td colspan="${1 + 1 + (cols.correct ? 1 : 0) + (cols.incorrect ? 1 : 0) + (cols.omitted ? 1 : 0)}"><div class="pf-subtitle-sm">Chapter breakdown</div><div class="pf-subchips">${chips}</div></td></tr>`;
+      }
+    });
+
+    html += `
+          </tbody>
+        </table>
+      </div>
+      <div class="pf-pager">
+        <span>Reports per page:</span>
+        <select class="pf-select" onchange="window.pfSetPerPage(this.value)">
+          ${[10, 25, 50, 0].map(v => `<option value="${v}" ${perPage === (v === 0 ? Math.max(1, rows.length) : v) ? 'selected' : ''}>${v === 0 ? 'All' : v}</option>`).join('')}
+        </select>
+        <span>${page} of ${pages}</span>
+        <button class="pf-page-btn" ${page <= 1 ? 'disabled' : ''} onclick="window.pfGotoPage(${page - 1})">‹</button>
+        <button class="pf-page-btn" ${page >= pages ? 'disabled' : ''} onclick="window.pfGotoPage(${page + 1})">›</button>
+      </div>`;
+    return html;
+  }
+
+  function pfRenderRecommendations(s) {
+    const map = s.dims.topics || {};
+    const list = Object.keys(map).map(name => {
+      const g = map[name];
+      return { name: name, total: g.total, answered: g.answered, score: g.answered > 0 ? (g.correct / g.answered) * 100 : 0 };
+    });
+    const weak = list.filter(t => t.answered > 0).sort((a, b) => a.score - b.score).slice(0, 4);
+    const unseen = list.filter(t => t.answered === 0).sort((a, b) => b.total - a.total).slice(0, 2);
+    const items = weak.concat(unseen);
+    if (!items.length) {
+      return `<div class="pf-empty">${PF_EMPTY_ICON}<div>Answer a few questions to unlock personalized study recommendations.</div></div>`;
+    }
+    const bank = pfJs(s.qbankId), bankName = pfJs(s.qbankName);
+    return `<div class="pf-rec-grid">${items.map(t => {
+      const unseenTopic = t.answered === 0;
+      return `
+        <div class="pf-rec-card">
+          <h4>${pfEsc(t.name)}</h4>
+          <p>${unseenTopic ? 'Not started yet — ' + t.total + ' questions available.' : 'Accuracy ' + pf1(t.score) + '% across ' + t.answered + ' answered questions.'}</p>
+          <button class="pf-rec-btn" onclick="window.startQBankSession('${bank}', '${bankName}', null, ${unseenTopic ? 'false' : 'true'}, '${pfJs(t.name)}')">${unseenTopic ? 'Start topic' : 'Review incorrects'}</button>
+        </div>`;
+    }).join('')}</div>`;
+  }
+
+  function pfRenderReports(s) {
+    const dim = pfReportState.dimension;
+    const tabs = [
+      ['subjects', 'Subjects'], ['systems', 'Systems'],
+      ['topics', 'Topics'], ['recommendations', 'Study Recommendations']
+    ];
+    let body;
+    if (dim === 'recommendations') {
+      body = pfRenderRecommendations(s);
+    } else {
+      const colValue = pfReportState.columns.correct
+        ? (pfReportState.columns.incorrect ? (pfReportState.columns.omitted ? 'all' : 'ci') : 'c')
+        : (pfReportState.columns.incorrect ? (pfReportState.columns.omitted ? 'io' : 'i') : 'o');
+      body = `
+        <div class="pf-controls">
+          <div class="pf-field">
+            <label for="pf-show-sort">Show</label>
+            <select id="pf-show-sort" class="pf-select" onchange="window.pfSetReportSort(this.value)">
+              ${['score', 'usage', 'correct', 'incorrect', 'omitted', 'name'].map(v => `<option value="${v}" ${pfReportState.sort === v ? 'selected' : ''}>${v.charAt(0).toUpperCase() + v.slice(1)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="pf-field">
+            <label for="pf-show-cols">Columns</label>
+            <select id="pf-show-cols" class="pf-select" onchange="window.pfSetReportColumns(this.value)">
+              <option value="all" ${colValue === 'all' ? 'selected' : ''}>Correct, Incorrect, Omitted</option>
+              <option value="ci" ${colValue === 'ci' ? 'selected' : ''}>Correct, Incorrect</option>
+              <option value="c" ${colValue === 'c' ? 'selected' : ''}>Correct only</option>
+              <option value="i" ${colValue === 'i' ? 'selected' : ''}>Incorrect only</option>
+              <option value="o" ${colValue === 'o' ? 'selected' : ''}>Omitted only</option>
+            </select>
+          </div>
+          <div class="pf-spacer"></div>
+          <div class="pf-field pf-search">
+            <label for="pf-report-search">Search</label>
+            ${PF_SEARCH_ICON}
+            <input id="pf-report-search" class="pf-input" type="text" placeholder="Search ${pfEsc(dim)}…" value="${pfEsc(pfReportState.search)}" oninput="window.pfSearchReport(this.value)">
+          </div>
+        </div>
+        <div id="pf-report-table-host">${pfReportTableHtml(s)}</div>`;
+    }
+    return `
+      <section class="pf-panel">
+        <div class="pf-report-tabs">
+          ${tabs.map(t => `<button class="pf-report-tab ${dim === t[0] ? 'active' : ''}" onclick="window.pfSetReportDimension('${t[0]}')">${t[1]}</button>`).join('')}
+        </div>
+        ${body}
+      </section>`;
+  }
+
+  function pfRenderGraphs(s) {
+    const map = s.dims.subjects || {};
+    const list = Object.keys(map).map(name => {
+      const g = map[name];
+      return { name: name, score: g.answered > 0 ? Math.round((g.correct / g.answered) * 100) : 0, answered: g.answered };
+    }).filter(x => x.answered > 0).sort((a, b) => b.answered - a.answered).slice(0, 10);
+    const st = s.stats;
+    return `
+      <div class="pf-graph-grid">
+        <section class="pf-panel">
+          <div class="pf-section-head">Accuracy by Subject</div>
+          <div class="pf-chart-box"><canvas id="pfBarChart"></canvas></div>
+        </section>
+        <section class="pf-panel">
+          <div class="pf-section-head">Answer Split</div>
+          <div class="pf-chart-box" style="height:230px"><canvas id="pfDoughnutChart"></canvas></div>
+          <div class="pf-legend">
+            <span><i class="pf-dot" style="background:var(--pf-good)"></i> ${pfNum(st.correct)} correct</span>
+            <span><i class="pf-dot" style="background:var(--pf-bad)"></i> ${pfNum(st.incorrect)} incorrect</span>
+            <span><i class="pf-dot" style="background:var(--pf-faint)"></i> ${pfNum(st.omitted)} omitted</span>
+          </div>
+        </section>
+      </div>
+      ${list.length === 0 ? '<div class="pf-panel pf-empty">Answer some questions to see your subject accuracy chart.</div>' : ''}`;
+  }
+
+  function pfBuildGraphs(s) {
+    if (!window.Chart) return;
+    const map = s.dims.subjects || {};
+    const list = Object.keys(map).map(name => {
+      const g = map[name];
+      return { name: name, score: g.answered > 0 ? Math.round((g.correct / g.answered) * 100) : 0, answered: g.answered };
+    }).filter(x => x.answered > 0).sort((a, b) => b.answered - a.answered).slice(0, 10);
+
+    const barEl = document.getElementById('pfBarChart');
+    if (barEl && list.length) {
+      const labelPlugin = {
+        id: 'pfBarLabels',
+        afterDatasetsDraw(chart) {
+          const ctx = chart.ctx;
+          chart.getDatasetMeta(0).data.forEach((bar, i) => {
+            const v = chart.data.datasets[0].data[i];
+            if (v <= 0) return;
+            ctx.fillStyle = '#0e7c86';
+            ctx.font = '700 11px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(v + '%', bar.x, bar.y - 6);
+          });
+        }
+      };
+      pfCharts.bar = new Chart(barEl.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: list.map(x => x.name),
+          datasets: [{
+            data: list.map(x => x.score),
+            backgroundColor: 'rgba(14,124,134,0.78)',
+            hoverBackgroundColor: '#0e7c86',
+            borderRadius: 6,
+            maxBarThickness: 38
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: { duration: 800, easing: 'easeOutQuart' },
+          layout: { padding: { top: 20 } },
+          scales: {
+            y: {
+              beginAtZero: true, max: 100,
+              grid: { color: 'rgba(10,61,74,0.07)' }, border: { display: false },
+              ticks: { stepSize: 20, color: '#6b7c87', font: { family: 'Inter', size: 11, weight: '600' } }
+            },
+            x: {
+              grid: { display: false }, border: { display: false },
+              ticks: { color: '#6b7c87', font: { family: 'Inter', size: 10, weight: '600' }, maxRotation: 45, minRotation: 0 }
+            }
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: '#0a3d4a', cornerRadius: 8, padding: 10, displayColors: false,
+              callbacks: { label: item => 'Accuracy: ' + item.parsed.y + '%' }
+            }
+          }
+        },
+        plugins: [labelPlugin]
+      });
+    }
+
+    const dEl = document.getElementById('pfDoughnutChart');
+    if (dEl) {
+      const st = s.stats;
+      pfCharts.doughnut = new Chart(dEl.getContext('2d'), {
+        type: 'doughnut',
+        data: {
+          labels: ['Correct', 'Incorrect', 'Omitted'],
+          datasets: [{
+            data: [st.correct, st.incorrect, st.omitted],
+            backgroundColor: ['#10b981', '#e5484d', '#b9c4ca'],
+            borderWidth: 0,
+            hoverOffset: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '68%',
+          animation: { animateScale: true, duration: 800 },
+          plugins: {
+            legend: { display: false },
+            tooltip: { backgroundColor: '#0a3d4a', cornerRadius: 8, padding: 10 }
+          }
+        }
+      });
+    }
+  }
+
   function renderPerformanceView() {
+    const area = document.getElementById('performance-content');
+    if (!area) return;
+    pfDestroyCharts();
+
+    if (!window.db || !window.db.selectedQBankId) {
+      pfActiveTab = 'overall';
+      pfCurrentStats = null;
+      area.innerHTML = `
+        <div class="pf-wrap">
+          <div class="pf-page-head">
+            <div>
+              <div class="pf-eyebrow">PERFORMANCE</div>
+              <h1 class="pf-title">Performance Overview</h1>
+            </div>
+          </div>
+          <section class="pf-panel pf-empty">
+            ${PF_EMPTY_ICON}
+            <h2 style="color:var(--pf-text);margin:0 0 8px;">No Question Bank selected</h2>
+            <p>Choose a QBank from the Home dashboard to see your analytics.</p>
+            <button class="pf-ghost-btn" style="margin-top:16px;" onclick="window.goHome && window.goHome()">Go to Home</button>
+          </section>
+        </div>`;
+      pfUpdateSidebarSubnav();
+      return;
+    }
+
+    const activeQBankId = window.db.selectedQBankId;
+    const qbanks = window.db.qbanks || [];
+    const activeQBankMeta = qbanks.find(qb => qb.id === activeQBankId) || qbanks[0];
+    const activeQBankName = activeQBankMeta ? activeQBankMeta.name : 'Your QBank';
+    const s = pfComputeStats(activeQBankId, activeQBankName);
+    pfCurrentStats = s;
+
+    const tabs = ['overall', 'reports', 'graphs'].map(t => `
+      <button class="pf-tab ${pfActiveTab === t ? 'active' : ''}" onclick="window.setPerformanceSubTab('${t}')">
+        ${PF_ICONS[t]}${t.charAt(0).toUpperCase() + t.slice(1)}
+      </button>`).join('');
+
+    const content = pfActiveTab === 'overall' ? pfRenderOverall(s)
+      : pfActiveTab === 'reports' ? pfRenderReports(s)
+      : pfRenderGraphs(s);
+
+    area.innerHTML = `
+      <div class="pf-wrap">
+        <div class="pf-page-head">
+          <div>
+            <div class="pf-eyebrow">PERFORMANCE · ${pfEsc(activeQBankName)}</div>
+            <h1 class="pf-title">Performance Overview</h1>
+            <p class="pf-subtitle">Your accuracy, QBank usage and test history in one place.</p>
+          </div>
+          <div class="pf-head-meta">
+            <button class="pf-ghost-btn" onclick="window.openPerformance('${pfActiveTab}')">${PF_REFRESH_ICON} Refresh</button>
+          </div>
+        </div>
+        <div class="pf-tabs">${tabs}</div>
+        ${content}
+      </div>`;
+
+    pfUpdateSidebarSubnav();
+
+    requestAnimationFrame(() => {
+      pfAnimateDonuts();
+      if (pfActiveTab === 'overall') {
+        pfBuildBell(s);
+        pfLoadPeerSummary(s, 'pfPeerSummary');
+        try { loadExamPrepPerformance(); } catch (_) {}
+      } else if (pfActiveTab === 'graphs') {
+        pfBuildGraphs(s);
+      }
+    });
+  }
+
+  // Welcome view: the same statistics surface as Performance > Overall, with
+  // a prominent Create a test action above the Statistics panel.
+  function renderWelcomeView(area, s) {
+    const plusIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>';
+    area.innerHTML = `
+      <div class="pf-scope pf-welcome-scope">
+        <div class="pf-wrap">
+          <div class="pf-welcome-hero">
+            <div>
+              <div class="pf-eyebrow">WELCOME · ${pfEsc(s.qbankName)}</div>
+              <h1 class="pf-title">Welcome back</h1>
+              <p class="pf-subtitle">Start a new test or continue where you left off.</p>
+            </div>
+            <button type="button" class="pf-create-btn" onclick="window.qbankOpenBlockBuilder()">
+              ${plusIcon} Create a test <span class="pf-create-arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
+          ${pfRenderOverall(s, { chartId: 'pfWelcomeBell', showEp: false, peerHostId: 'pfWelcomePeerSummary' })}
+        </div>
+      </div>`;
+    requestAnimationFrame(() => {
+      pfAnimateDonuts();
+      pfBuildBell(s, 'pfWelcomeBell', 'welcomeBell');
+      pfLoadPeerSummary(s, 'pfWelcomePeerSummary');
+    });
+  }
+
+  window.setPerformanceSubTab = function(tab) {
+    if (['overall', 'reports', 'graphs'].indexOf(tab) === -1) return;
+    pfActiveTab = tab;
+    renderPerformanceView();
+  };
+  window.pfSetReportDimension = function(d) {
+    if (['subjects', 'systems', 'topics', 'recommendations'].indexOf(d) === -1) return;
+    pfReportState.dimension = d;
+    pfReportState.page = 1;
+    pfReportState.expanded = {};
+    renderPerformanceView();
+  };
+  window.pfSortReport = function(key) {
+    pfReportState.sort = key;
+    pfRefreshReportTable();
+  };
+  window.pfSetReportSort = function(v) {
+    pfReportState.sort = v;
+    pfRefreshReportTable();
+  };
+  window.pfSetReportColumns = function(v) {
+    pfReportState.columns = {
+      correct: v === 'all' || v === 'ci' || v === 'c',
+      incorrect: v === 'all' || v === 'ci' || v === 'io' || v === 'i',
+      omitted: v === 'all' || v === 'io' || v === 'o'
+    };
+    pfRefreshReportTable();
+  };
+  window.pfSearchReport = function(v) {
+    pfReportState.search = v || '';
+    pfReportState.page = 1;
+    pfRefreshReportTable();
+  };
+  window.pfSetPerPage = function(v) {
+    const n = Number(v);
+    pfReportState.perPage = isNaN(n) ? 10 : n;
+    pfReportState.page = 1;
+    pfRefreshReportTable();
+  };
+  window.pfGotoPage = function(p) {
+    pfReportState.page = Math.max(1, Number(p) || 1);
+    pfRefreshReportTable();
+  };
+  window.pfToggleRow = function(name) {
+    pfReportState.expanded[name] = !pfReportState.expanded[name];
+    pfRefreshReportTable();
+  };
+  function pfRefreshReportTable() {
+    const host = document.getElementById('pf-report-table-host');
+    if (!host || !pfCurrentStats) return;
+    host.innerHTML = pfReportTableHtml(pfCurrentStats);
+  }
+
+  function renderLegacyPerformanceView() {
       const area = document.getElementById("performance-content");
       if (!area) return;
 

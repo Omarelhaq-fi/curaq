@@ -1,4 +1,5 @@
-// Medical Library — per-bank UBooks-style reader (units → chapters → lessons).
+// Medical Library — global book reader (units → chapters → lessons).
+// Books from every accessible bank are merged into one library.
 // Storage: qbanks/{bankId}/books/{bookId} via /api/qbank list_books/get_book.
 // Reads-conscious: book lists stale-while-revalidate in IDB; bodies cached
 // FOREVER in IDB keyed by book updatedAt (immutable per version). Progress
@@ -7,6 +8,7 @@
   const memList = {}; // bankId -> { at, books }
   const LIST_TTL = 2 * 60_000;
   let current = null; // { bankId, bankName, book, bookId, progress }
+  let globalBooks = []; // flattened { ...book, bankId, bankName }
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (
@@ -67,6 +69,81 @@
     return esc(String(md || ""));
   }
 
+  // ---------- Static library (shared by every owned bank) ----------
+  let staticLib = null;
+  let staticOpenCat = null;
+
+  function staticArticleHtml(article, catIndex, artIndex) {
+    const hasText = typeof article.text === "string" && article.text.trim().length > 0;
+    const body = hasText
+      ? `<div style="white-space:pre-wrap; font-size:0.92rem; line-height:1.7; color:var(--text-secondary); background:var(--bg-card); border:1px solid var(--border-color); border-radius:12px; padding:18px 20px; max-height:65vh; overflow:auto;">${esc(article.text)}</div>`
+      : `<div style="color:var(--text-muted); background:var(--bg-card); border:1px solid var(--border-color); border-radius:12px; padding:20px;">Content for this article has not been imported yet.</div>`;
+    return `<div id="lib-static-article" style="margin-bottom:18px;">
+      <button class="btn-dark-pill" onclick="window.libraryStaticBack()" style="margin-bottom:12px;">← All categories</button>
+      <h2 style="margin:0 0 4px 0; font-size:1.35rem; color:var(--text-primary);">${esc(article.title)}</h2>
+      <div style="font-size:0.78rem; text-transform:uppercase; letter-spacing:0.06em; color:var(--accent-cyan); margin-bottom:14px;">${esc(staticLib.categories[catIndex].name)}</div>
+      ${body}
+    </div>`;
+  }
+
+  function restoreStaticHome() {
+    const body = document.getElementById("library-body");
+    if (!body || !staticLib) return;
+    const total = staticLib.categories.reduce((n, c) => n + c.articles.length, 0);
+    body.innerHTML = `
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
+        <input id="library-static-search" class="login-input" placeholder="Search ${total} articles…" style="flex:1; min-width:220px;" oninput="window.libraryStaticSearch(this.value)">
+      </div>
+      <div id="library-static-list"></div>`;
+    renderStaticList("");
+  }
+
+  function renderStaticList(query) {
+    const holder = document.getElementById("library-static-list");
+    if (!holder) { restoreStaticHome(); return; }
+    const box = holder;
+    if (!staticLib) return;
+    const needle = String(query || "").toLowerCase().trim();
+    let shown = 0;
+    const cats = staticLib.categories.map((cat, ci) => {
+      const arts = cat.articles
+        .map((a, ai) => ({ a, ai }))
+        .filter(({ a }) => !needle || a.title.toLowerCase().includes(needle));
+      if (!arts.length) return "";
+      shown += arts.length;
+      const open = staticOpenCat === ci || (needle && arts.length <= 40);
+      return `<div style="margin-bottom:10px; border:1px solid var(--border-color); border-radius:12px; overflow:hidden; background:var(--bg-card);">
+        <button onclick="window.libraryStaticToggle(${ci})" style="width:100%; text-align:left; background:rgba(128,128,128,0.06); border:none; padding:14px 16px; font-weight:700; color:var(--text-primary); cursor:pointer; font-size:1rem;">
+          <i class="fa-solid fa-folder-open" style="color:var(--accent-cyan); margin-right:8px;"></i>${esc(cat.name)}
+          <span style="float:right; color:var(--text-muted); font-weight:400;">${arts.length}</span>
+        </button>
+        <div id="lib-static-cat-${ci}" style="display:${open ? "block" : "none"}; padding:6px 10px 12px 10px;">
+          ${arts.map(({ a, ai }) => `<button onclick="window.libraryStaticArticle(${ci},${ai})" style="display:block; width:100%; text-align:left; background:none; border:none; border-top:1px solid rgba(128,128,128,0.12); padding:9px 6px; cursor:pointer; color:var(--text-primary); font-size:0.9rem;">
+            <i class="fa-solid fa-newspaper" style="color:var(--accent-cyan); margin-right:8px;"></i>${esc(a.title)}
+            ${a.text ? "" : `<span style="color:var(--text-muted); font-size:0.75rem;"> · not imported</span>`}
+          </button>`).join("")}
+        </div>
+      </div>`;
+    }).join("");
+    box.innerHTML = cats || `<div style="color:var(--text-muted); padding:18px 0;">No articles match your search.</div>`;
+    if (window.lucide && window.lucide.createIcons) { try { window.lucide.createIcons(); } catch (_) {} }
+  }
+
+  window.libraryStaticToggle = function (ci) {
+    staticOpenCat = staticOpenCat === ci ? null : ci;
+    renderStaticList(document.getElementById("library-static-search")?.value || "");
+  };
+  window.libraryStaticArticle = function (ci, ai) {
+    const box = document.getElementById("library-body");
+    if (!box || !staticLib) return;
+    box.innerHTML = staticArticleHtml(staticLib.categories[ci].articles[ai], ci, ai);
+    box.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  window.libraryStaticBack = function () {
+    restoreStaticHome();
+  };
+  window.libraryStaticSearch = function (q) { renderStaticList(q); };
+
   // ---------- Entry ----------
   window.openLibraryTab = async function () {
     if (window.hideAllMainViews) window.hideAllMainViews();
@@ -79,7 +156,7 @@
       <h2 style="font-size:1.6rem; font-weight:700; color:var(--text-primary); display:flex; align-items:center; gap:10px; margin:0 0 4px 0;">
         <i class="fa-solid fa-book-open" style="color:var(--accent-cyan);"></i> Medical Library
       </h2>
-      <p style="color:var(--text-muted); margin:0 0 20px 0; font-size:0.92rem;">One book collection per bank — pick a bank, then a book.</p>
+      <p style="color:var(--text-muted); margin:0 0 20px 0; font-size:0.92rem;">One shared library — available with any of your banks.</p>
       <div id="library-body"><div style="color:var(--text-muted); text-align:center; padding:30px;">Loading…</div></div>
     </div>`;
     if (window.lucide && window.lucide.createIcons) { try { window.lucide.createIcons(); } catch (_) {} }
@@ -87,7 +164,28 @@
       if (window.preloadQBank) await window.preloadQBank();
       if (window.bootstrapAccess) await window.bootstrapAccess();
     } catch (e) { console.warn("library preload failed", e); }
-    renderBankPicker();
+    const body = document.getElementById("library-body");
+    if (!body) return;
+    if (!accessibleBanks().length) {
+      body.innerHTML = `<div style="color:var(--text-muted); text-align:center; padding:30px;">The Medical Library is available with an active bank. Start a QBank first.</div>`;
+      return;
+    }
+    try {
+      if (!staticLib) {
+        const res = await fetch("/app/data/medical-library.json", { cache: "no-cache" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        staticLib = await res.json();
+      }
+      const total = staticLib.categories.reduce((n, c) => n + c.articles.length, 0);
+      body.innerHTML = `
+        <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
+          <input id="library-static-search" class="login-input" placeholder="Search ${total} articles…" style="flex:1; min-width:220px;" oninput="window.libraryStaticSearch(this.value)">
+        </div>
+        <div id="library-static-list"></div>`;
+      renderStaticList("");
+    } catch (e) {
+      body.innerHTML = `<div style="color:var(--danger); padding:18px;">Failed to load the Medical Library: ${esc(e.message)}</div>`;
+    }
   };
 
   function accessibleBanks() {
@@ -100,7 +198,33 @@
       .filter((q) => !window.qbankCanOpen || window.qbankCanOpen(q.id));
   }
 
-  function renderBankPicker() {
+  function paintBooks(query) {
+    const box = document.getElementById("library-books");
+    if (!box) return;
+    const needle = String(query || "").toLowerCase().trim();
+    const list = globalBooks.filter((b) => !needle || `${b.title || ""} ${b.subject || ""} ${b.bankName || ""}`.toLowerCase().includes(needle));
+    if (!list.length) {
+      box.innerHTML = `<div style="color:var(--text-muted); padding:18px 0;">${globalBooks.length ? "No books match your search." : "No books yet. Books added to any bank will appear here."}</div>`;
+      return;
+    }
+    box.innerHTML = `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:14px;">` + list.map((b) => `
+      <button onclick="window.openLibraryBook('${esc(b.bankId)}','${esc(b.id)}')" style="text-align:left; background:var(--bg-card); border:1px solid var(--border-color); border-radius:12px; padding:16px; cursor:pointer;">
+        <div style="font-size:0.7rem; text-transform:uppercase; letter-spacing:0.07em; color:var(--accent-cyan); margin-bottom:6px;">${esc(b.bankName)}</div>
+        <div style="font-weight:700; color:var(--text-primary); margin-bottom:4px;"><i class="fa-solid fa-book" style="color:var(--accent-cyan); margin-right:6px;"></i>${esc(b.title)}</div>
+        <div style="font-size:0.8rem; color:var(--text-muted);">${b.lessonCount || 0} lessons${b.subject ? ` · ${esc(b.subject)}` : ""}</div>
+      </button>`).join("") + `</div>`;
+  }
+
+  window.libraryFilter = function (q) {
+    paintBooks(q);
+  };
+
+  // Legacy alias — kept so any old caller still works.
+  window.openLibraryBooks = function () {
+    return window.renderGlobalLibrary();
+  };
+
+  window.renderGlobalLibrary = async function () {
     const body = document.getElementById("library-body");
     if (!body) return;
     const banks = accessibleBanks();
@@ -109,53 +233,41 @@
       return;
     }
     body.innerHTML = `
-      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:18px;">
-        <select id="library-bank" class="login-input" style="min-width:240px;" onchange="window.openLibraryBooks(this.value)">
-          ${banks.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}
-        </select>
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
+        <input id="library-filter" class="login-input" placeholder="Search all books…" style="flex:1; min-width:220px;" oninput="window.libraryFilter(this.value)">
       </div>
-      <div id="library-books"></div>`;
-    window.openLibraryBooks(banks[0].id);
-  }
+      <div id="library-books"><div style="color:var(--text-muted); padding:16px 0;">Loading books…</div></div>`;
 
-  window.openLibraryBooks = async function (bankId) {
-    const box = document.getElementById("library-books");
-    if (!box) return;
-    const banks = accessibleBanks();
-    const bank = banks.find((b) => b.id === bankId) || banks[0];
-    if (!bank) return;
-    box.innerHTML = `<div style="color:var(--text-muted); padding:16px 0;">Loading books…</div>`;
     const now = Date.now();
-    const mem = memList[bank.id];
-    const paint = (books) => {
-      if (!books || !books.length) {
-        box.innerHTML = `<div style="color:var(--text-muted); padding:16px 0;">No books in <b>${esc(bank.name)}</b> yet.</div>`;
-        return;
-      }
-      box.innerHTML = `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:14px;">` + books.map((b) => `
-        <button onclick="window.openLibraryBook('${esc(bank.id)}','${esc(b.id)}')" style="text-align:left; background:var(--bg-card); border:1px solid var(--border-color); border-radius:12px; padding:16px; cursor:pointer;">
-          <div style="font-weight:700; color:var(--text-primary); margin-bottom:4px;"><i class="fa-solid fa-book" style="color:var(--accent-cyan); margin-right:6px;"></i>${esc(b.title)}</div>
-          <div style="font-size:0.8rem; color:var(--text-muted);">${b.lessonCount || 0} lessons${b.subject ? ` · ${esc(b.subject)}` : ""}</div>
-        </button>`).join("") + `</div>`;
-    };
-    // Stale-while-revalidate: instant IDB/memory paint, background refresh.
+    const withBank = (list, bank) => (list || []).map((b) => Object.assign({}, b, { bankId: bank.id, bankName: bank.name }));
     let painted = false;
-    if (mem && now - mem.at < LIST_TTL && mem.books) { paint(mem.books); painted = true; }
-    if (!painted) {
+    const cached = [];
+    for (const bank of banks) {
+      const mem = memList[bank.id];
+      if (mem && now - mem.at < LIST_TTL && mem.books) {
+        cached.push(...withBank(mem.books, bank));
+        continue;
+      }
       try {
         const saved = await idbGet(`library_list:${bank.id}`);
-        if (saved && Array.isArray(saved.books)) { paint(saved.books); painted = true; }
+        if (saved && Array.isArray(saved.books)) cached.push(...withBank(saved.books, bank));
       } catch (_) {}
     }
-    try {
+    if (cached.length) {
+      globalBooks = cached;
+      paintBooks("");
+      painted = true;
+    }
+
+    const results = await Promise.allSettled(banks.map(async (bank) => {
       const res = await apiGetAuth("list_books", { qbankId: bank.id });
       const books = res.books || [];
       memList[bank.id] = { at: Date.now(), books };
       idbSet(`library_list:${bank.id}`, { books }).catch(() => {});
-      paint(books);
-    } catch (e) {
-      if (!painted) box.innerHTML = `<div style="color:var(--danger);">Failed to load books: ${esc(e.message)}</div>`;
-    }
+      return withBank(books, bank);
+    }));
+    globalBooks = results.filter((r) => r.status === "fulfilled").flatMap((r) => r.value);
+    if (globalBooks.length || !painted) paintBooks("");
   };
 
   // ---------- Reader ----------

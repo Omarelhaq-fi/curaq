@@ -86,12 +86,12 @@
     btn.style.display = ok ? "flex" : "none";
   };
 
-  window.openAdminPanel = async function () {
+  window.openAdminPanel = async function (initialTab) {
     const ok = await window.checkAdmin();
     if (!ok) { alert("Admin only."); return; }
     const m = document.getElementById("admin-modal");
     if (m) m.style.display = "flex";
-    window.switchAdminTab("keys");
+    window.switchAdminTab(initialTab || "keys");
   };
 
   window.closeAdminPanel = function () {
@@ -663,32 +663,111 @@
     { id: "insight",     label: "Weekly Insight (Radar)",    desc: "AI weekly briefing generated on the Weak Spot Radar." },
   ];
 
+  let lastCreatedWorkerCode = "";
+
   async function loadAdminMaintenance() {
     const box = document.getElementById("admin-maintenance-content");
     if (!box) return;
     box.innerHTML = '<div style="color:var(--text-muted);padding:20px;text-align:center;">Loading…</div>';
     try {
-      const [data, authData] = await Promise.all([
+      const [data, authData, gateData] = await Promise.all([
         api("/api/admin?action=get_api_keys", { method: "GET" }),
         api("/api/admin?action=get_auth_settings", { method: "GET" }).catch(() => ({ settings: { requireEmailVerification: true } })),
+        api("/api/admin?action=get_maintenance_gate", { method: "GET" }).catch(() => ({ gate: { enabled: false, message: "" }, codes: [] })),
       ]);
       const m = data.maintenance || { global: false, groups: {} };
       const authS = authData.settings || { requireEmailVerification: true };
+      const gate = gateData.gate || { enabled: false, message: "" };
+      const workerCodes = Array.isArray(gateData.codes) ? gateData.codes : [];
+      if (typeof window.renderMaintenanceStatusPill === "function") {
+        window.renderMaintenanceStatusPill({ maintenance: !!gate.enabled, allowed: true, role: "admin" });
+      }
       const toggle = (checked, on) =>
-        `<label style="position:relative;display:inline-block;width:44px;height:24px;">
+        `<label style="position:relative;display:inline-block;width:44px;height:24px;flex-shrink:0;">
            <input type="checkbox" ${checked ? "checked" : ""} onchange="${on}" style="opacity:0;width:0;height:0;">
            <span style="position:absolute;cursor:pointer;inset:0;background:${checked ? "linear-gradient(90deg,#f43,#f97316)" : "rgba(255,255,255,0.12)"};border-radius:24px;transition:.2s;">
              <span style="position:absolute;height:18px;width:18px;left:${checked ? "23px" : "3px"};top:3px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 2px 6px rgba(0,0,0,0.35);"></span>
            </span>
          </label>`;
       const toggleBlue = (checked, on) =>
-        `<label style="position:relative;display:inline-block;width:44px;height:24px;">
+        `<label style="position:relative;display:inline-block;width:44px;height:24px;flex-shrink:0;">
            <input type="checkbox" ${checked ? "checked" : ""} onchange="${on}" style="opacity:0;width:0;height:0;">
            <span style="position:absolute;cursor:pointer;inset:0;background:${checked ? "linear-gradient(90deg,#06b6d4,#8b5cf6)" : "rgba(255,255,255,0.12)"};border-radius:24px;transition:.2s;">
              <span style="position:absolute;height:18px;width:18px;left:${checked ? "23px" : "3px"};top:3px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 2px 6px rgba(0,0,0,0.35);"></span>
            </span>
          </label>`;
+
+      const nowMs = Date.now();
+      const codesHtml = workerCodes.length
+        ? workerCodes.map((c) => {
+            const expired = !c.revoked && c.expiresAt > 0 && c.expiresAt <= nowMs;
+            const statusText = c.revoked ? "Revoked" : (expired ? "Expired" : "Active");
+            const statusColor = c.revoked ? "#f87171" : (expired ? "#fbbf24" : "#34d399");
+            const expText = c.expiresAt > 0 ? `Expires ${new Date(c.expiresAt).toLocaleDateString()}` : "No expiry";
+            const usedText = c.useCount > 0
+              ? `Used ${c.useCount}×${c.lastUsedEmail ? " · last: " + escapeHtml(c.lastUsedEmail) : ""}`
+              : "Unused";
+            return `
+              <div style="padding:10px 12px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <code style="font-size:0.88rem;font-weight:700;color:#fff;background:rgba(0,0,0,0.35);padding:3px 8px;border-radius:6px;letter-spacing:0.06em;">${escapeHtml(c.code)}</code>
+                    <button type="button" class="btn-dark-pill" style="padding:3px 9px;font-size:0.72rem;" onclick="window.adminCopyText('${escapeHtml(c.code)}', this)">Copy</button>
+                    <span style="font-size:0.72rem;font-weight:700;color:${statusColor};">● ${statusText}</span>
+                    ${c.label ? `<span style="font-size:0.8rem;font-weight:600;color:#e2e8f0;">${escapeHtml(c.label)}</span>` : ""}
+                  </div>
+                  <div style="font-size:0.73rem;color:var(--text-muted);margin-top:4px;">
+                    ${usedText} · ${expText}
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;flex-shrink:0;">
+                  ${c.revoked ? "" : `<button type="button" class="btn-dark-pill" style="padding:5px 10px;font-size:0.74rem;color:#fbbf24;" onclick="window.adminRevokeWorkerCode('${escapeHtml(c.code)}')">Revoke</button>`}
+                  <button type="button" class="btn-dark-pill" style="padding:5px 10px;font-size:0.74rem;color:#f87171;" onclick="window.adminDeleteWorkerCode('${escapeHtml(c.code)}')">Delete</button>
+                </div>
+              </div>`;
+          }).join("")
+        : '<div style="font-size:0.8rem;color:var(--text-muted);padding:8px 0;">No worker access codes created yet.</div>';
+
       let html = `
+        <div style="padding:16px;margin-bottom:14px;background:${gate.enabled ? "rgba(244,63,94,0.12)" : "rgba(255,255,255,0.03)"};border:1px solid ${gate.enabled ? "rgba(244,63,94,0.38)" : "rgba(255,255,255,0.08)"};border-radius:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-weight:800;color:#fff;font-size:1rem;">Dashboard Maintenance Gate</span>
+                <span style="font-size:0.7rem;font-weight:800;padding:2px 8px;border-radius:999px;background:${gate.enabled ? "rgba(244,63,94,0.22)" : "rgba(16,185,129,0.16)"};color:${gate.enabled ? "#fda4af" : "#6ee7b7"};">${gate.enabled ? "LOCKED" : "OPEN"}</span>
+              </div>
+              <div style="font-size:0.78rem;color:var(--text-muted);margin-top:3px;">Makes the entire dashboard inaccessible to normal users. Only Admins and Workers with an active code can enter.</div>
+            </div>
+            ${toggle(!!gate.enabled, "window.toggleDashboardMaintenanceGate(this.checked)")}
+          </div>
+          <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="admin-gate-message" type="text" class="login-input" value="${escapeHtml(gate.message || "")}" maxlength="400" placeholder="Maintenance message shown to visitors…" style="flex:1;min-width:220px;margin:0;" />
+            <button type="button" class="btn-dark-pill" onclick="window.saveDashboardGateMessage()" style="white-space:nowrap;">Save Message</button>
+          </div>
+        </div>
+
+        <div style="padding:16px;margin-bottom:18px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:12px;">
+          <div style="font-weight:800;color:#fff;font-size:0.96rem;">Worker Access Codes</div>
+          <div style="font-size:0.78rem;color:var(--text-muted);margin:3px 0 12px;">Generate codes for team members/workers to bypass the maintenance gate. Revoking a code blocks them immediately.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+            <input id="admin-worker-code-label" type="text" class="login-input" placeholder="Worker label / name (e.g. Sara - QA)" maxlength="100" style="flex:1;min-width:180px;margin:0;" />
+            <select id="admin-worker-code-expiry" class="login-input" style="width:150px;margin:0;cursor:pointer;">
+              <option value="0">Never expires</option>
+              <option value="1">Expires in 1 day</option>
+              <option value="3">Expires in 3 days</option>
+              <option value="7">Expires in 7 days</option>
+              <option value="30">Expires in 30 days</option>
+            </select>
+            <button type="button" class="btn-action primary" onclick="window.adminCreateWorkerCode()" style="white-space:nowrap;">Create Code</button>
+          </div>
+          ${lastCreatedWorkerCode ? `
+            <div style="padding:10px 12px;margin-bottom:12px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);border-radius:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div style="font-size:0.82rem;color:#a7f3d0;">New worker code ready: <code style="font-weight:800;color:#fff;font-size:0.95rem;margin-left:6px;letter-spacing:0.06em;">${escapeHtml(lastCreatedWorkerCode)}</code></div>
+              <button type="button" class="btn-dark-pill" style="padding:4px 10px;font-size:0.75rem;" onclick="window.adminCopyText('${escapeHtml(lastCreatedWorkerCode)}', this)">Copy Code</button>
+            </div>` : ""}
+          <div style="display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto;">${codesHtml}</div>
+        </div>
+
         <div style="padding:14px 16px;margin-bottom:14px;background:${authS.requireEmailVerification ? "rgba(6,182,212,0.10)" : "rgba(255,255,255,0.03)"};border:1px solid ${authS.requireEmailVerification ? "rgba(6,182,212,0.32)" : "rgba(255,255,255,0.08)"};border-radius:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <div>
             <div style="font-weight:800;color:#fff;font-size:0.98rem;">Require email verification</div>
@@ -722,6 +801,67 @@
       box.innerHTML = `<div style="color:#f43;padding:20px;">${escapeHtml(e.message)}</div>`;
     }
   }
+
+  window.toggleDashboardMaintenanceGate = async function (enabled) {
+    try {
+      await api("/api/admin", {
+        method: "POST",
+        body: JSON.stringify({ action: "set_maintenance_gate", enabled: !!enabled }),
+      });
+      loadAdminMaintenance();
+    } catch (e) { alert("Failed: " + e.message); loadAdminMaintenance(); }
+  };
+
+  window.saveDashboardGateMessage = async function () {
+    const inp = document.getElementById("admin-gate-message");
+    const message = (inp && inp.value) || "";
+    try {
+      await api("/api/admin", {
+        method: "POST",
+        body: JSON.stringify({ action: "set_maintenance_gate", message }),
+      });
+      loadAdminMaintenance();
+    } catch (e) { alert("Failed: " + e.message); }
+  };
+
+  window.adminCreateWorkerCode = async function () {
+    const labelEl = document.getElementById("admin-worker-code-label");
+    const expEl = document.getElementById("admin-worker-code-expiry");
+    const label = (labelEl && labelEl.value || "").trim();
+    const expiresDays = parseInt((expEl && expEl.value) || "0", 10) || 0;
+    try {
+      const res = await api("/api/admin", {
+        method: "POST",
+        body: JSON.stringify({ action: "create_worker_code", label, expiresDays }),
+      });
+      lastCreatedWorkerCode = (res && res.code && res.code.code) || "";
+      loadAdminMaintenance();
+    } catch (e) { alert("Failed: " + e.message); }
+  };
+
+  window.adminRevokeWorkerCode = async function (code) {
+    if (!confirm(`Revoke worker code ${code}? Workers using it will immediately lose access.`)) return;
+    try {
+      await api("/api/admin", {
+        method: "POST",
+        body: JSON.stringify({ action: "revoke_worker_code", code }),
+      });
+      if (lastCreatedWorkerCode === code) lastCreatedWorkerCode = "";
+      loadAdminMaintenance();
+    } catch (e) { alert("Failed: " + e.message); }
+  };
+
+  window.adminDeleteWorkerCode = async function (code) {
+    if (!confirm(`Delete worker code ${code}?`)) return;
+    try {
+      await api("/api/admin", {
+        method: "POST",
+        body: JSON.stringify({ action: "delete_worker_code", code }),
+      });
+      if (lastCreatedWorkerCode === code) lastCreatedWorkerCode = "";
+      loadAdminMaintenance();
+    } catch (e) { alert("Failed: " + e.message); }
+  };
 
   window.toggleMaintenance = async function (groupId, on) {
     try {
@@ -2110,7 +2250,10 @@
                   <option value="paid" ${q.accessTier === "paid" ? "selected" : ""}>Paid</option>
                 </select>
               </label>
-              <input type="text" id="admin-qbank-cover-${escapeHtml(q.id)}" class="login-input" value="${escapeHtml(q.coverUrl || "")}" placeholder="Cover photo URL (modules show this on the storefront card)">
+              <div style="display:flex; gap:8px; align-items:center;">
+                <input type="text" id="admin-qbank-cover-${escapeHtml(q.id)}" class="login-input" value="${escapeHtml(q.coverUrl || "")}" placeholder="Cover photo URL (modules show this on the storefront card)" style="flex:1;">
+                <button type="button" class="btn-dark-pill" style="color:var(--accent-cyan); white-space:nowrap;" onclick="window.adminUploadWebpCover('admin-qbank-cover-${escapeHtml(q.id)}', this)">Upload WebP</button>
+              </div>
               <div style="display:flex; gap:8px;">
                 <input type="text" id="admin-qbank-desc-${escapeHtml(q.id)}" class="login-input" value="${escapeHtml(q.description || "")}" placeholder="Short description (optional)" style="flex:1;">
                 <input type="text" id="admin-qbank-price-${escapeHtml(q.id)}" class="login-input" value="${escapeHtml(q.priceLabel || "")}" placeholder="Price label" style="flex:1;">
@@ -2181,6 +2324,57 @@
          btn.disabled = false;
          btn.innerText = "Publish Chunks";
      }
+  };
+
+  window.adminUploadWebpCover = function(targetInputId, btnEl) {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const origLabel = btnEl ? btnEl.textContent : "";
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Converting…"; }
+      try {
+        const imgUrl = URL.createObjectURL(file);
+        let webpDataUrl;
+        try {
+          const img = await new Promise((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error("Could not decode image"));
+            el.src = imgUrl;
+          });
+          const maxDim = 800;
+          const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+          const w = Math.max(1, Math.round((img.naturalWidth || maxDim) * scale));
+          const h = Math.max(1, Math.round((img.naturalHeight || maxDim) * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          webpDataUrl = canvas.toDataURL("image/webp", 0.82);
+          if (!webpDataUrl.startsWith("data:image/webp;base64,")) {
+            throw new Error("This browser cannot encode WebP images");
+          }
+        } finally {
+          URL.revokeObjectURL(imgUrl);
+        }
+        if (btnEl) btnEl.textContent = "Uploading…";
+        const res = await api("/api/admin", {
+          method: "POST",
+          body: JSON.stringify({ action: "upload_cover_webp", imageBase64: webpDataUrl })
+        });
+        const target = document.getElementById(targetInputId);
+        if (target && res && res.url) target.value = res.url;
+      } catch (e) {
+        alert("Cover upload failed: " + (e && e.message ? e.message : e));
+      } finally {
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = origLabel || "Upload WebP"; }
+      }
+    };
+    input.click();
   };
 
   window.adminCreateQBank = async function() {
@@ -4439,7 +4633,10 @@ RULES:
                 <option value="module_clinical" ${q.bankType === "module_clinical" ? "selected" : ""}>Module · Clinical</option>
               </select>
             </div>
-            <input type="text" id="admin-ep-edit-cover-${escapeHtml(q.id)}" class="login-input" value="${escapeHtml(q.coverUrl || "")}" placeholder="Cover photo URL (modules)">
+            <div style="display:flex; gap:8px; align-items:center;">
+              <input type="text" id="admin-ep-edit-cover-${escapeHtml(q.id)}" class="login-input" value="${escapeHtml(q.coverUrl || "")}" placeholder="Cover photo URL (modules)" style="flex:1;">
+              <button type="button" class="btn-dark-pill" style="color:var(--accent-cyan); white-space:nowrap;" onclick="window.adminUploadWebpCover('admin-ep-edit-cover-${escapeHtml(q.id)}', this)">Upload WebP</button>
+            </div>
             <div style="display:flex; gap:10px;">
               <button class="btn-dark-pill" style="color:var(--accent-cyan);" onclick="window.adminSaveExamPrepSettings('${escapeHtml(q.id)}')">Save</button>
               <button class="btn-dark-pill" onclick="document.getElementById('admin-ep-edit-${escapeHtml(q.id)}').style.display='none'">Cancel</button>

@@ -249,11 +249,35 @@ html.dark .menu-panel,
 html.dark .popover,
 html.dark .settings-panel,
 html.dark .notif-panel,
+html.dark .support-panel,
 html.dark .fullscreen-modal .modal-inner {
   background: var(--dash-surface) !important;
   border-color: var(--dash-line-2) !important;
   color: var(--dash-ink) !important;
 }
+html.dark .support-head,
+html.dark .support-toolbar,
+html.dark .support-list {
+  background: var(--dash-surface) !important;
+  border-color: var(--dash-line) !important;
+}
+html.dark .support-title,
+html.dark .support-row-subject,
+html.dark .support-thread-subject,
+html.dark .support-msg-meta strong,
+html.dark .support-msg-text { color: var(--dash-ink) !important; }
+html.dark .support-row { border-bottom-color: var(--dash-line) !important; }
+html.dark .support-row:hover { background: rgba(255, 255, 255, 0.04) !important; }
+html.dark .support-row.is-unread { background: var(--dash-teal-soft) !important; box-shadow: inset 3px 0 0 var(--dash-teal) !important; }
+html.dark .support-row-meta,
+html.dark .support-msg-meta,
+html.dark .support-empty { color: var(--dash-ink-3) !important; }
+html.dark .support-row-preview,
+html.dark .support-label { color: var(--dash-ink-2) !important; }
+html.dark .support-thread-scroll { background: var(--dash-canvas) !important; border-color: var(--dash-line) !important; }
+html.dark .support-input { background: var(--dash-canvas) !important; border-color: var(--dash-line-2) !important; color: var(--dash-ink) !important; }
+html.dark .support-msg.is-user { background: var(--dash-teal-soft) !important; border-color: rgba(43, 179, 189, 0.35) !important; }
+html.dark .support-msg.is-admin { background: var(--dash-surface) !important; border-color: var(--dash-line-2) !important; }
 html.dark .custom-popover, 
 html.dark .popover-main, 
 html.dark .popover-sidebar {

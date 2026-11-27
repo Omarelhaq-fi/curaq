@@ -76,15 +76,43 @@
   }
 
   function positionPanel() {
+    if (!panel) return;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 768;
     const btn = document.getElementById("support-btn");
-    if (!btn || !panel) return;
-    const rect = btn.getBoundingClientRect();
-    const width = 420;
-    let left = rect.right - width;
-    if (left < 10) left = 10;
-    panel.style.top = (rect.bottom + 8) + "px";
-    panel.style.left = left + "px";
+    const rect = btn ? btn.getBoundingClientRect() : null;
+    const hasVisibleBtn = !!(rect && rect.width > 0 && rect.height > 0);
+
+    if (vw <= 640) {
+      panel.style.top = "auto";
+      panel.style.bottom = "12px";
+      panel.style.left = "10px";
+      panel.style.right = "10px";
+      panel.style.width = "auto";
+      panel.style.maxHeight = Math.max(320, vh - 80) + "px";
+      return;
+    }
+
+    const width = Math.min(420, vw - 24);
     panel.style.width = width + "px";
+    panel.style.right = "auto";
+    panel.style.bottom = "auto";
+
+    if (hasVisibleBtn) {
+      const top = Math.max(12, Math.round(rect.bottom + 10));
+      let left = Math.round(rect.right - width);
+      if (left < 12) left = 12;
+      if (left + width > vw - 12) left = vw - width - 12;
+      panel.style.top = top + "px";
+      panel.style.left = left + "px";
+      panel.style.maxHeight = Math.max(360, vh - top - 16) + "px";
+    } else {
+      panel.style.top = "auto";
+      panel.style.left = "auto";
+      panel.style.right = "20px";
+      panel.style.bottom = "20px";
+      panel.style.maxHeight = Math.max(360, vh - 90) + "px";
+    }
   }
 
   function closePanel() {
@@ -117,7 +145,7 @@
           <span>·</span>
           <span>${esc(timeAgo(t.lastMessageAt || t.createdAt))}</span>
         </div>
-        <div class="support-row-preview">${esc(t.lastMessagePreview || "")}</div>
+        <div class="support-row-preview">${esc(String(t.lastMessagePreview || "").replace(/\s*\n+\s*/g, " · "))}</div>
       </div>
     `).join("");
     host.innerHTML = `

@@ -389,98 +389,73 @@
 
       if (step === 3) {
         const majors = majorsFor(chosenCountry);
-        const isCustom = chosenMajorName && !majors.some(m => m.id === chosenMajorId);
+        if (chosenMajorId && !majors.some(m => m.id === chosenMajorId)) {
+          chosenMajorId = "";
+          chosenMajorName = "";
+        }
+        if (!chosenMajorId) chosenMajorName = "";
         bodyEl.innerHTML = `
           <h2 class="wo-title">What is your major?</h2>
-          <p class="wo-sub">Pick your major in ${esc(countryLabel(chosenCountry))} (e.g. Medicine). Modules are linked to majors.</p>
+          <p class="wo-sub">Pick your major in ${esc(countryLabel(chosenCountry))}. Modules are linked to majors.</p>
           <div class="wo-col" id="wo-major-grid">
             ${majors.map(m => optBtn("major", m.id, `<span>${esc(m.name)}</span>`, chosenMajorId === m.id)).join("")}
-            ${majors.length ? "" : '<div style="color:#64748B;font-size:13px;padding:4px 0;">No majors listed yet — type yours below.</div>'}
-          </div>
-          <label class="wo-label" for="wo-major-other" style="margin-top:14px;">Other major (type it)</label>
-          <input id="wo-major-other" class="wo-input" type="text" maxlength="60" placeholder="e.g. Medicine" value="${isCustom ? esc(chosenMajorName) : ""}" autocomplete="off" />`;
+            ${majors.length ? "" : '<div style="color:#64748B;font-size:13px;padding:4px 0;">No majors are listed for this country yet. Please contact an administrator.</div>'}
+          </div>`;
         navEl.innerHTML = `
           <button id="wo-back" class="wo-btn-ghost"><i class="fa-solid fa-arrow-left"></i> Back</button>
-          <button id="wo-next" class="wo-btn-primary wo-btn-flex" ${(chosenMajorId || (chosenMajorName || "").trim().length >= 2) ? "" : "disabled"}>
+          <button id="wo-next" class="wo-btn-primary wo-btn-flex" ${chosenMajorId ? "" : "disabled"}>
             Continue <i class="fa-solid fa-arrow-right"></i>
           </button>`;
         const grid = bodyEl.querySelector("#wo-major-grid");
-        const otherEl = bodyEl.querySelector("#wo-major-other");
         const next = navEl.querySelector("#wo-next");
-        const refresh = () => {
-          next.disabled = !(chosenMajorId || (otherEl.value || "").trim().length >= 2);
-        };
         grid.addEventListener("click", (e) => {
           const btn = e.target.closest(".wo-major");
           if (!btn) return;
           chosenMajorId = btn.dataset.value;
           chosenMajorName = btn.querySelector("span") ? btn.querySelector("span").textContent.trim() : "";
-          otherEl.value = "";
           chosenCollegeId = ""; chosenCollegeName = "";
           grid.querySelectorAll(".wo-major").forEach(b => b.classList.toggle("selected", b === btn));
-          refresh();
-        });
-        otherEl.addEventListener("input", () => {
-          if ((otherEl.value || "").trim().length >= 2) {
-            chosenMajorId = "";
-            chosenMajorName = otherEl.value.trim();
-            grid.querySelectorAll(".wo-major").forEach(b => b.classList.remove("selected"));
-          }
-          refresh();
+          next.disabled = !chosenMajorId;
         });
         navEl.querySelector("#wo-back").addEventListener("click", () => { step = 2; render(); });
         next.addEventListener("click", () => {
-          if (otherEl.value && otherEl.value.trim().length >= 2) chosenMajorName = otherEl.value.trim();
-          if (!next.disabled) { step = 4; render(); }
+          if (!next.disabled && chosenMajorId) { step = 4; render(); }
         });
       }
 
       if (step === 4) {
         const colleges = collegesFor(chosenCountry, chosenMajorId);
-        if (chosenCollegeId && !colleges.some(c => c.id === chosenCollegeId)) chosenCollegeId = "";
-        const isCustomCollege = chosenCollegeName && !colleges.some(c => c.id === chosenCollegeId);
+        if (chosenCollegeId && !colleges.some(c => c.id === chosenCollegeId)) {
+          chosenCollegeId = "";
+          chosenCollegeName = "";
+        }
+        if (!chosenCollegeId) chosenCollegeName = "";
         const majorLabel = chosenMajorName || "your major";
         bodyEl.innerHTML = `
           <h2 class="wo-title">Which college do you attend?</h2>
           <p class="wo-sub">Your module access is based on ${esc(majorLabel)} at your college in ${esc(countryLabel(chosenCountry))}.</p>
           <div class="wo-col" id="wo-college-grid">
             ${colleges.map(c => optBtn("college", c.id, `<span>${esc(c.name)}</span>`, chosenCollegeId === c.id)).join("")}
-            ${colleges.length ? "" : '<div style="color:#64748B;font-size:13px;padding:4px 0;">No colleges listed yet — type yours below and we will add it.</div>'}
-          </div>
-          <label class="wo-label" for="wo-college-other" style="margin-top:14px;">Other college (type it)</label>
-          <input id="wo-college-other" class="wo-input" type="text" maxlength="80" placeholder="e.g. Faculty of Medicine, Cairo University" value="${isCustomCollege ? esc(chosenCollegeName) : ""}" autocomplete="off" />`;
+            ${colleges.length ? "" : '<div style="color:#64748B;font-size:13px;padding:4px 0;">No colleges are listed for this major yet. Please contact an administrator.</div>'}
+          </div>`;
         navEl.innerHTML = `
           <button id="wo-back" class="wo-btn-ghost"><i class="fa-solid fa-arrow-left"></i> Back</button>
-          <button id="wo-next" class="wo-btn-primary wo-btn-flex" ${(chosenCollegeId || (chosenCollegeName || "").trim().length >= 2) ? "" : "disabled"}>
+          <button id="wo-next" class="wo-btn-primary wo-btn-flex" ${chosenCollegeId ? "" : "disabled"}>
             Continue <i class="fa-solid fa-arrow-right"></i>
           </button>`;
         const grid = bodyEl.querySelector("#wo-college-grid");
-        const otherEl = bodyEl.querySelector("#wo-college-other");
         const next = navEl.querySelector("#wo-next");
-        const refresh = () => {
-          next.disabled = !(chosenCollegeId || (otherEl.value || "").trim().length >= 2);
-        };
         grid.addEventListener("click", (e) => {
           const btn = e.target.closest(".wo-college");
           if (!btn) return;
           chosenCollegeId = btn.dataset.value;
           chosenCollegeName = btn.querySelector("span") ? btn.querySelector("span").textContent.trim() : btn.textContent.trim();
-          otherEl.value = "";
           grid.querySelectorAll(".wo-college").forEach(b => b.classList.toggle("selected", b === btn));
-          refresh();
-        });
-        otherEl.addEventListener("input", () => {
-          if ((otherEl.value || "").trim().length >= 2) {
-            chosenCollegeId = "";
-            chosenCollegeName = otherEl.value.trim();
-            grid.querySelectorAll(".wo-college").forEach(b => b.classList.remove("selected"));
-          }
-          refresh();
+          next.disabled = !chosenCollegeId;
         });
         navEl.querySelector("#wo-back").addEventListener("click", () => { step = 3; render(); });
         next.addEventListener("click", () => {
-          if (otherEl.value && otherEl.value.trim().length >= 2) chosenCollegeName = otherEl.value.trim();
-          if (!next.disabled) { step = 5; render(); }
+          if (!next.disabled && chosenCollegeId) { step = 5; render(); }
         });
       }
 

@@ -7,12 +7,217 @@ let db = {
 };
 
 let activeDocId = null;
+window.__maintenanceGateBlocked = false;
+
+window.checkMaintenanceGate = async function (user) {
+    try {
+        const headers = {};
+        if (user && typeof user.getIdToken === 'function') {
+            try {
+                const tok = await user.getIdToken();
+                if (tok) headers.Authorization = 'Bearer ' + tok;
+            } catch (_) {}
+        }
+        const res = await fetch('/api/gate', { method: 'GET', headers, credentials: 'same-origin' });
+        if (!res.ok) return { maintenance: false, allowed: true, role: 'open' };
+        return await res.json();
+    } catch (_) {
+        return { maintenance: false, allowed: true, role: 'open' };
+    }
+};
+
+window.showMaintenanceGate = function (message, user) {
+    window.__maintenanceGateBlocked = true;
+    const gateEl = document.getElementById('maintenance-gate');
+    const appWrapper = document.getElementById('app-wrapper');
+    const loginEl = document.getElementById('login-screen');
+    const adminModal = document.getElementById('admin-modal');
+    if (appWrapper) appWrapper.style.display = 'none';
+    if (loginEl) loginEl.style.display = 'none';
+    if (adminModal) adminModal.style.display = 'none';
+    const pill = document.getElementById('maintenance-status-pill');
+    if (pill) pill.remove();
+
+    const msgEl = document.getElementById('maintenance-gate-message');
+    if (msgEl && message) msgEl.textContent = message;
+
+    const statusEl = document.getElementById('gate-worker-status');
+    if (statusEl) { statusEl.style.display = 'none'; statusEl.textContent = ''; }
+
+    const footerEl = document.getElementById('maintenance-gate-footer');
+    const curUser = user || (window.firebase && firebase.auth && firebase.auth().currentUser) || null;
+    if (footerEl) {
+        if (curUser) {
+            const safeEmail = String(curUser.email || 'Signed in')
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            footerEl.innerHTML =
+                '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px;color:#64748b;">Signed in as <strong style="color:#0f172a;font-weight:600;">' + safeEmail + '</strong></span>' +
+                '<button type="button" onclick="window.gateSignOut && window.gateSignOut()" style="background:#ffffff;border:1px solid #cbd5e1;color:#0f172a;padding:6px 12px;border-radius:8px;cursor:pointer;font-weight:600;font-size:12.5px;">Sign out</button>';
+        } else {
+            footerEl.innerHTML =
+                '<a href="/" style="color:#475569;text-decoration:none;font-weight:500;padding:6px 8px;">Home</a>' +
+                '<a href="/login" style="background:#0e7c86;color:#ffffff;text-decoration:none;padding:7px 14px;border-radius:8px;font-weight:600;font-size:12.5px;">Sign in</a>';
+        }
+    }
+
+    if (gateEl) gateEl.style.display = 'flex';
+    try { window.hideGlobalLoader && window.hideGlobalLoader(); } catch (_) {}
+};
+
+window.hideMaintenanceGate = function () {
+    window.__maintenanceGateBlocked = false;
+    const gateEl = document.getElementById('maintenance-gate');
+    if (gateEl) gateEl.style.display = 'none';
+};
+
+window.renderMaintenanceStatusPill = function (gate) {
+    const existing = document.getElementById('maintenance-status-pill');
+    if (!gate || !gate.maintenance || !gate.allowed) {
+        if (existing) existing.remove();
+        return;
+    }
+    const pill = existing || document.createElement('div');
+    pill.id = 'maintenance-status-pill';
+    pill.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:9500;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:999px;background:rgba(15,23,42,0.92);color:#f8fafc;border:1px solid rgba(245,158,11,0.45);box-shadow:0 8px 24px rgba(0,0,0,0.28);font-size:12px;font-weight:600;backdrop-filter:blur(6px);';
+    if (gate.role === 'admin') {
+        pill.innerHTML =
+            '<span style="width:8px;height:8px;border-radius:50%;background:#f59e0b;display:inline-block;"></span>' +
+            '<span>Maintenance Gate ON</span>' +
+            '<button type="button" onclick="window.openAdminMaintenance && window.openAdminMaintenance()" style="background:#f59e0b;color:#111827;border:none;border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700;cursor:pointer;">Manage</button>';
+    } else {
+        const label = String(gate.workerLabel || 'Worker').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        pill.innerHTML =
+            '<span style="width:8px;height:8px;border-radius:50%;background:#2dd4bf;display:inline-block;"></span>' +
+            '<span>Worker Mode (' + label + ')</span>' +
+            '<button type="button" onclick="window.lockWorkerGate && window.lockWorkerGate()" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700;cursor:pointer;">Lock</button>';
+    }
+    if (!existing && document.body) document.body.appendChild(pill);
+};
+
+window.openAdminMaintenance = async function () {
+    if (typeof window.openAdminPanel !== 'function') return;
+    await window.openAdminPanel('maintenance');
+};
+
+window.lockWorkerGate = async function () {
+    try { await fetch('/api/gate', { method: 'DELETE', credentials: 'same-origin' }); } catch (_) {}
+    window.location.reload();
+};
+
+window.recheckMaintenanceGate = async function () {
+    const btn = document.getElementById('gate-recheck-btn');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-rotate-right fa-spin" aria-hidden="true"></i> Checking…'; }
+    try {
+        const curUser = window.firebase && firebase.auth && firebase.auth().currentUser;
+        const gate = await window.checkMaintenanceGate(curUser);
+        if (!gate || !gate.maintenance || gate.allowed) {
+            window.hideMaintenanceGate();
+            await initApp(curUser || null);
+            return;
+        }
+        const msgEl = document.getElementById('maintenance-gate-message');
+        if (msgEl && gate.message) msgEl.textContent = gate.message;
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-rotate-right" aria-hidden="true"></i> Check status'; }
+    }
+};
+
+window.gateSignOut = async function () {
+    try {
+        if (window.firebase && firebase.auth) await firebase.auth().signOut();
+    } catch (_) {}
+    window.showMaintenanceGate(
+        (document.getElementById('maintenance-gate-message') || {}).textContent || '',
+        null
+    );
+};
+
+window.submitWorkerGateCode = async function () {
+    const input = document.getElementById('gate-worker-code');
+    const btn = document.getElementById('gate-worker-submit');
+    const statusEl = document.getElementById('gate-worker-status');
+    const code = (input && input.value || '').trim();
+    const showStatus = (msg, ok) => {
+        if (!statusEl) return;
+        statusEl.style.display = 'block';
+        statusEl.style.color = ok ? '#047857' : '#b91c1c';
+        statusEl.innerHTML = msg;
+    };
+    if (!code) {
+        showStatus('Please enter a worker access code.', false);
+        return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+    try {
+        const headers = { 'Content-Type': 'application/json' };
+        const curUser = window.firebase && firebase.auth && firebase.auth().currentUser;
+        if (curUser && typeof curUser.getIdToken === 'function') {
+            try {
+                const tok = await curUser.getIdToken();
+                if (tok) headers.Authorization = 'Bearer ' + tok;
+            } catch (_) {}
+        }
+        const res = await fetch('/api/gate', {
+            method: 'POST',
+            headers,
+            credentials: 'same-origin',
+            body: JSON.stringify({ code })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            showStatus((data && data.error) ? String(data.error).replace(/</g, '&lt;') : 'Invalid worker access code.', false);
+            return;
+        }
+        if (curUser) {
+            showStatus('Access granted! Opening dashboard…', true);
+            window.hideMaintenanceGate();
+            await initApp(curUser);
+        } else {
+            showStatus('Access code verified! <a href="/login" style="color:#0e7c86;font-weight:700;text-decoration:underline;margin-left:4px;">Sign in to continue →</a>', true);
+        }
+    } catch (_) {
+        showStatus('Network error. Please try again.', false);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Unlock workspace'; }
+    }
+};
+
+// Intercept 503 maintenance_gate responses from live tabs so enabling maintenance locks out active sessions immediately.
+(function installMaintenanceFetchWatcher() {
+    if (typeof window.fetch !== 'function' || window.__gateFetchWrapped) return;
+    window.__gateFetchWrapped = true;
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async function (input, init) {
+        const res = await origFetch(input, init);
+        if (res && res.status === 503) {
+            try {
+                const urlStr = typeof input === 'string' ? input : (input && input.url) || '';
+                if (urlStr.includes('/api/') && !urlStr.includes('/api/admin') && !urlStr.includes('/api/gate')) {
+                    const data = await res.clone().json().catch(() => null);
+                    if (data && data.reason === 'maintenance_gate') {
+                        const u = window.firebase && firebase.auth && firebase.auth().currentUser;
+                        window.showMaintenanceGate(data.error, u);
+                    }
+                }
+            } catch (_) {}
+        }
+        return res;
+    };
+})();
 
 async function initApp(user) {
+    const gate = await window.checkMaintenanceGate(user);
+    if (gate && gate.maintenance && !gate.allowed) {
+        window.showMaintenanceGate(gate.message, user);
+        return;
+    }
+    window.hideMaintenanceGate();
+    window.renderMaintenanceStatusPill(gate);
+
     if (!user) {
         // Redirect to landing page for sign-in/sign-up
         try { window.hideGlobalLoader && window.hideGlobalLoader(); } catch (_) {}
-        window.location.href = '/';
+        window.location.href = (gate && gate.maintenance && gate.role === 'worker') ? '/login' : '/';
         return;
     }
 
@@ -163,9 +368,13 @@ window.switchPlatform = function(platform, isInit = false) {
     if (qbankHome) qbankHome.style.display = "flex";
     
     if (!isInit) {
-        window.openQBank && window.openQBank();
+        if (window.qbankBankHome) window.qbankBankHome();
+        else window.openQBank && window.openQBank();
     } else {
-        setTimeout(() => window.openQBank && window.openQBank(), 100);
+        setTimeout(() => {
+            if (window.qbankBankHome) window.qbankBankHome();
+            else window.openQBank && window.openQBank();
+        }, 100);
     }
     
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
@@ -191,7 +400,8 @@ window.hideAllMainViews = function() {
 };
 
 window.goHome = function() {
-    window.openQBank && window.openQBank();
+    if (window.qbankBankHome) window.qbankBankHome();
+    else window.openQBank && window.openQBank();
 };
 
 
@@ -678,8 +888,8 @@ function _performSearch(query) {
     }
 }
 
-// Load questions from IndexedDB cache (local-first)
-// Uses a separate search index to avoid corrupting the main QBank session cache
+// Load taxonomy-only question index from IndexedDB cache or server
+// (never stores or downloads full stems/options/answers).
 function _loadQBankFromCache(qbankId) {
     return new Promise((resolve, reject) => {
         const loadFn = async () => {
@@ -697,46 +907,34 @@ function _loadQBankFromCache(qbankId) {
                     return _searchIndexCache[qbankId];
                 }
                 
-                // Try IndexedDB first, but only when it matches the bank's
-                // current updatedAt stamp. Old caches can predate Parts/tags.
+                // Try IndexedDB first, ONLY if it is an indexOnly entry matching updatedAt
                 if (window.getCachedQBank) {
                     const idbData = await window.getCachedQBank(qbankId);
                     const idbFresh = !catUpdated || (idbData && Number(idbData.updatedAt) === catUpdated);
-                    if (idbFresh && idbData && idbData.questions && idbData.questions.length > 0) {
-                        // Store in search index only (not in cachedQBanks to avoid corrupting session)
+                    if (idbFresh && idbData && idbData.indexOnly && idbData.questions && idbData.questions.length > 0) {
                         _searchIndexCache[qbankId] = idbData.questions;
                         _searchIndexMeta[qbankId] = catUpdated;
                         return idbData.questions;
                     }
                 }
                 
-                // Authenticated private static endpoint (per-bank key, stems-only).
-                // No public CDN cache: requires Firebase ID token, 403s without access.
+                // Metadata-only index endpoint (zero stems/options/answers).
                 const headers = await window.qbankAuthHeaders();
-                const res = await fetch(`/api/qbank_static?qbankId=${encodeURIComponent(qbankId)}&v=${encodeURIComponent(catUpdated)}`, { headers });
+                const res = await fetch(`/api/qbank?action=get_bank_index&qbankId=${encodeURIComponent(qbankId)}`, { headers });
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.error || "API error");
                 
-                let questions = data.questions || [];
-                if (data.encryptedQuestions) {
-                    try {
-                        const jsonStr = await window.decryptQBankPayload(data.encryptedQuestions, qbankId);
-                        questions = JSON.parse(jsonStr);
-                    } catch (e) {
-                        console.error("DRM decryption failed", e);
-                    }
-                }
+                const index = Array.isArray(data.index) ? data.index : [];
+                const effectiveUpdated = Number(data.updatedAt || catUpdated || 0);
                 
-                // Store in search index only
-                _searchIndexCache[qbankId] = questions;
-                _searchIndexMeta[qbankId] = catUpdated;
+                _searchIndexCache[qbankId] = index;
+                _searchIndexMeta[qbankId] = effectiveUpdated;
                 
-                // Save to IndexedDB for next time
                 if (window.setCachedQBank) {
-                    window.setCachedQBank(qbankId, { updatedAt: catUpdated, questions });
+                    window.setCachedQBank(qbankId, { indexOnly: true, updatedAt: effectiveUpdated, questions: index });
                 }
                 
-                return questions;
+                return index;
             } catch (e) {
                 throw e;
             }
@@ -2025,51 +2223,97 @@ window.qbankAuthHeaders = async function(extra) {
     return h;
 };
 
-window.getQBankKey = async function(qbankId) {
-    if (!qbankId) throw new Error("Missing qbankId");
-    if (window.__qbankKeys[qbankId]) return window.__qbankKeys[qbankId];
-    if (!window.__qbankKeyPending) window.__qbankKeyPending = {};
-    if (window.__qbankKeyPending[qbankId]) return window.__qbankKeyPending[qbankId];
-    const p = (async () => {
-        const headers = await window.qbankAuthHeaders({ "Content-Type": "application/json" });
-        const res = await fetch("/api/qbank_key", {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ qbankId })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
-        if (!data.key) throw new Error("Key missing");
-        // Memory only — never persisted.
-        window.__qbankKeys[qbankId] = data.key;
-        return data.key;
-    })();
-    window.__qbankKeyPending[qbankId] = p;
-    try {
-        return await p;
-    } finally {
-        delete window.__qbankKeyPending[qbankId];
-    }
+window.getQBankKey = async function() {
+    throw new Error("Static bank keys are disabled. Ephemeral session keys are negotiated per test batch.");
 };
-
-window.decryptDRM = async function(base64Str, keyStr) {
-    if (!keyStr) throw new Error("decryptDRM: per-bank key required (fetch via getQBankKey)");
-    const binary_string = atob(base64Str);
-    const len = binary_string.length;
-    const bytes = new Uint8Array(len);
-    for (let i = 0; i < len; i++) bytes[i] = binary_string.charCodeAt(i);
+// Ephemeral WebCrypto ECDH P-256 -> AES-256-GCM decryption for test batches.
+// Every batch negotiates a fresh non-extractable client keypair in memory; no
+// static bank key is ever transmitted or persisted.
+window.qbankDecryptECDH = async function(encryptedBase64, serverPubJwk, clientPrivateKey) {
+    const serverPubKey = await crypto.subtle.importKey(
+        "jwk",
+        serverPubJwk,
+        { name: "ECDH", namedCurve: "P-256" },
+        false,
+        []
+    );
+    const aesKey = await crypto.subtle.deriveKey(
+        { name: "ECDH", public: serverPubKey },
+        clientPrivateKey,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["decrypt"]
+    );
+    const binary = atob(encryptedBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     const iv = bytes.slice(0, 12);
     const data = bytes.slice(12);
-    const encoder = new TextEncoder();
-    const keyData = encoder.encode(keyStr);
-    const key = await crypto.subtle.importKey("raw", keyData, { name: "AES-GCM" }, false, ["decrypt"]);
-    const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
+    const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aesKey, data);
     return new TextDecoder().decode(decrypted);
 };
 
-window.decryptQBankPayload = async function(encrypted, qbankId) {
-    const key = await window.getQBankKey(qbankId);
-    return window.decryptDRM(encrypted, key);
+window.qbankFetchEncryptedBatch = async function(qbankId, questionIds) {
+    if (!qbankId || !Array.isArray(questionIds) || questionIds.length === 0) return [];
+    const batchIds = questionIds.slice(0, 40);
+    const kp = await crypto.subtle.generateKey(
+        { name: "ECDH", namedCurve: "P-256" },
+        false,
+        ["deriveKey"]
+    );
+    const clientPubJwk = await crypto.subtle.exportKey("jwk", kp.publicKey);
+    const headers = await window.qbankAuthHeaders({ "Content-Type": "application/json" });
+    const res = await fetch("/api/qbank", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+            action: "get_test_batch",
+            qbankId,
+            questionIds: batchIds,
+            clientPubJwk
+        })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+    if (!data.encryptedBatch || !data.serverPubJwk) {
+        throw new Error("Missing encrypted test batch payload");
+    }
+    const jsonStr = await window.qbankDecryptECDH(data.encryptedBatch, data.serverPubJwk, kp.privateKey);
+    const parsed = JSON.parse(jsonStr);
+    return Array.isArray(parsed) ? parsed : [];
+};
+
+window.qbankFetchEncryptedAnswers = async function(qbankId, ids) {
+    if (!qbankId || !Array.isArray(ids) || ids.length === 0) return {};
+    const batchIds = ids.slice(0, 40);
+    const kp = await crypto.subtle.generateKey(
+        { name: "ECDH", namedCurve: "P-256" },
+        false,
+        ["deriveKey"]
+    );
+    const clientPubJwk = await crypto.subtle.exportKey("jwk", kp.publicKey);
+    const headers = await window.qbankAuthHeaders({ "Content-Type": "application/json" });
+    const res = await fetch("/api/qbank", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+            action: "get_answers_batch",
+            qbankId,
+            ids: batchIds,
+            clientPubJwk
+        })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+    if (!data.encryptedAnswers || !data.serverPubJwk) {
+        throw new Error("Missing encrypted answers payload");
+    }
+    const jsonStr = await window.qbankDecryptECDH(data.encryptedAnswers, data.serverPubJwk, kp.privateKey);
+    return JSON.parse(jsonStr) || {};
+};
+
+window.decryptQBankPayload = async function() {
+    throw new Error("Bulk bank decryption is disabled. Use qbankFetchEncryptedBatch.");
 };
 
 // Auto-render Lucide icons whenever new [data-lucide] nodes are inserted.

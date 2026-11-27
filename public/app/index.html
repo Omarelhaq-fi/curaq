@@ -45,8 +45,10 @@
   <link rel="stylesheet" href="css/dashboard.css?v=2">
   <link rel="stylesheet" href="css/workspace.css?v=6">
   <link rel="stylesheet" href="css/views-polish.css">
+  <link rel="stylesheet" href="css/performance.css">
   <link rel="stylesheet" href="css/dark-mode.css">
   <link rel="stylesheet" href="css/qbank-chrome.css?v=17">
+  <link rel="stylesheet" href="css/sidebar-fold.css">
 
 
 
@@ -210,6 +212,114 @@
       }, 12000);
     </script>
 
+    <!-- Full Screen Dashboard Maintenance Gate -->
+    <div id="maintenance-gate" style="display:none; position:fixed; inset:0; z-index:9999990; background:#f8fafb; color:#0f172a; font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; flex-direction:column; overflow-y:auto;">
+      <style>
+        #maintenance-gate * { box-sizing: border-box; }
+        #maintenance-gate .mg-topbar { width:100%; background:#ffffff; border-bottom:1px solid #e5eaee; position:relative; flex-shrink:0; }
+        #maintenance-gate .mg-topbar::before { content:""; position:absolute; inset:0 0 auto 0; height:3px; background:linear-gradient(90deg, #0e7c86 0%, #7cd4df 55%, #006443 100%); }
+        #maintenance-gate .mg-topbar-inner { max-width:1200px; margin:0 auto; height:64px; padding:0 28px; display:flex; align-items:center; justify-content:space-between; gap:16px; }
+        #maintenance-gate .mg-brand { display:flex; align-items:center; gap:10px; text-decoration:none; }
+        #maintenance-gate .mg-brand img { width:28px; height:28px; border-radius:7px; object-fit:cover; }
+        #maintenance-gate .mg-brand span { font-size:18px; font-weight:800; letter-spacing:-0.02em; color:#0a3d4a; }
+        #maintenance-gate .mg-main { flex:1; width:100%; max-width:1200px; margin:0 auto; padding:56px 28px; display:grid; grid-template-columns:minmax(0, 1.25fr) minmax(0, 0.9fr); gap:56px; align-items:center; }
+        #maintenance-gate .mg-title { font-size:clamp(28px, 3.4vw, 40px); font-weight:800; line-height:1.14; letter-spacing:-0.03em; color:#0f172a; margin:0 0 16px; }
+        #maintenance-gate .mg-desc { font-size:16px; line-height:1.65; color:#475569; margin:0 0 28px; max-width:560px; }
+        #maintenance-gate .mg-meta-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:14px; max-width:560px; margin-bottom:24px; }
+        #maintenance-gate .mg-meta-item { background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:14px 16px; }
+        #maintenance-gate .mg-meta-k { font-size:11.5px; font-weight:600; color:#64748b; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:4px; }
+        #maintenance-gate .mg-meta-v { font-size:14px; font-weight:600; color:#0f172a; display:flex; align-items:center; gap:7px; }
+        #maintenance-gate .mg-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+        #maintenance-gate .mg-btn-outline { height:38px; padding:0 15px; border-radius:8px; border:1px solid #cbd5e1; background:#ffffff; color:#0f172a; font-size:13px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:7px; text-decoration:none; transition:background 0.15s, border-color 0.15s; }
+        #maintenance-gate .mg-btn-outline:hover { background:#f1f5f9; border-color:#94a3b8; }
+        #maintenance-gate .mg-card { background:#ffffff; border:1px solid #e2e8f0; border-radius:14px; padding:28px; box-shadow:0 1px 3px rgba(15,23,42,0.04), 0 14px 34px -16px rgba(10,61,74,0.12); }
+        #maintenance-gate .mg-card-title { font-size:16px; font-weight:700; color:#0f172a; margin:0 0 6px; letter-spacing:-0.01em; }
+        #maintenance-gate .mg-card-sub { font-size:13.5px; line-height:1.55; color:#64748b; margin:0 0 18px; }
+        #maintenance-gate .mg-label { display:block; font-size:12px; font-weight:600; color:#334155; margin-bottom:6px; }
+        #maintenance-gate .mg-input { width:100%; height:44px; padding:0 14px; border-radius:9px; border:1px solid #cbd5e1; background:#ffffff; color:#0f172a; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:14px; letter-spacing:0.08em; text-transform:uppercase; outline:none; transition:border-color 0.15s, box-shadow 0.15s; margin-bottom:12px; }
+        #maintenance-gate .mg-input::placeholder { color:#94a3b8; }
+        #maintenance-gate .mg-input:focus { border-color:#0e7c86; box-shadow:0 0 0 3px rgba(14,124,134,0.14); }
+        #maintenance-gate .mg-btn-primary { width:100%; height:44px; border-radius:9px; border:none; background:#0e7c86; color:#ffffff; font-size:14px; font-weight:600; cursor:pointer; transition:background 0.15s; }
+        #maintenance-gate .mg-btn-primary:hover { background:#0b6770; }
+        #maintenance-gate .mg-btn-primary:disabled { opacity:0.6; cursor:not-allowed; }
+        #maintenance-gate .mg-footer { width:100%; background:#ffffff; border-top:1px solid #e5eaee; flex-shrink:0; }
+        #maintenance-gate .mg-footer-inner { max-width:1200px; margin:0 auto; padding:16px 28px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; font-size:12.5px; color:#64748b; }
+        #maintenance-gate .mg-footer-links { display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
+        #maintenance-gate .mg-footer-links a { color:#64748b; text-decoration:none; }
+        #maintenance-gate .mg-footer-links a:hover { color:#0e7c86; }
+        @media (max-width: 900px) {
+          #maintenance-gate .mg-main { grid-template-columns:1fr; gap:32px; padding:32px 20px; align-items:start; }
+          #maintenance-gate .mg-topbar-inner, #maintenance-gate .mg-footer-inner { padding-left:20px; padding-right:20px; }
+          #maintenance-gate .mg-meta-grid { grid-template-columns:1fr; }
+        }
+      </style>
+
+      <header class="mg-topbar">
+        <div class="mg-topbar-inner">
+          <a href="/" class="mg-brand">
+            <img src="assets/logo.png" alt="CuraQ" />
+            <span>CuraQ</span>
+          </a>
+          <div id="maintenance-gate-footer" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:13px; color:#475569;"></div>
+        </div>
+      </header>
+
+      <main class="mg-main">
+        <div>
+          <h1 class="mg-title">We’re updating the CuraQ workspace.</h1>
+          <p id="maintenance-gate-message" class="mg-desc">
+            We are currently performing scheduled maintenance. Only authorized team members with an access code can enter right now.
+          </p>
+
+          <div class="mg-meta-grid">
+            <div class="mg-meta-item">
+              <div class="mg-meta-k">Account &amp; Progress</div>
+              <div class="mg-meta-v">
+                <span style="width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block;"></span>
+                Safely preserved
+              </div>
+            </div>
+            <div class="mg-meta-item">
+              <div class="mg-meta-k">Dashboard Status</div>
+              <div class="mg-meta-v">
+                <span style="width:7px;height:7px;border-radius:50%;background:#d97706;display:inline-block;"></span>
+                Temporarily offline
+              </div>
+            </div>
+          </div>
+
+          <div class="mg-actions">
+            <button type="button" id="gate-recheck-btn" class="mg-btn-outline" onclick="window.recheckMaintenanceGate && window.recheckMaintenanceGate()">
+              <i class="fa-solid fa-rotate-right" aria-hidden="true"></i> Check status
+            </button>
+            <a href="/contact-us" class="mg-btn-outline">Contact support</a>
+          </div>
+        </div>
+
+        <section class="mg-card" aria-label="Team and Worker Access">
+          <h2 class="mg-card-title">Team &amp; Worker Access</h2>
+          <p class="mg-card-sub">Authorized personnel may enter an access code below to continue to the workspace.</p>
+          <form onsubmit="event.preventDefault(); window.submitWorkerGateCode && window.submitWorkerGateCode();">
+            <label class="mg-label" for="gate-worker-code">Access code</label>
+            <input id="gate-worker-code" class="mg-input" type="text" placeholder="WK-XXXX-XXXX" autocomplete="off" spellcheck="false" maxlength="40" />
+            <button id="gate-worker-submit" class="mg-btn-primary" type="submit">Unlock workspace</button>
+          </form>
+          <div id="gate-worker-status" style="display:none; margin-top:12px; font-size:13px; line-height:1.45; font-weight:500;"></div>
+        </section>
+      </main>
+
+      <footer class="mg-footer">
+        <div class="mg-footer-inner">
+          <span>CuraQ Medical QBank</span>
+          <div class="mg-footer-links">
+            <a href="/contact-us">Support</a>
+            <a href="/privacy-policy">Privacy Policy</a>
+            <a href="/terms-of-service">Terms of Service</a>
+          </div>
+        </div>
+      </footer>
+    </div>
+
     <!-- Full Screen Login Gatekeeper -->
     <div id="login-screen" style="display:none;">
         <div class="login-card">
@@ -239,6 +349,7 @@
 <aside class="fixed left-0 top-0 h-full w-72 bg-surface-container-low z-50 flex flex-col border-r border-outline-variant/30">
     <!-- Top Header section matching UWorld's centered style -->
     <div class="pt-8 pb-6 flex flex-col items-center justify-center border-b border-outline-variant/30 text-center relative">
+        <button id="sidebar-fold-btn" type="button" class="sidebar-fold-btn" onclick="window.toggleSidebarFold && window.toggleSidebarFold();" aria-label="Collapse sidebar" title="Collapse sidebar"><i class="fa-solid fa-angles-left" aria-hidden="true"></i></button>
         <img src="assets/logo.png" alt="CuraQ Logo" class="w-14 h-14 rounded-2xl shadow-lg mb-3 object-cover border border-outline-variant/30">
         <h1 class="font-headline-lg text-[22px] text-[#007a7a] tracking-tight leading-tight mb-1">CuraQ</h1>
         <h2 class="text-[13px] text-on-surface-variant font-semibold px-4 uppercase tracking-wider" id="sidebar-qbank-name">Medical QBank</h2>
@@ -246,9 +357,9 @@
 
     <!-- Navigation Menu -->
     <nav class="flex-1 w-full overflow-y-auto py-2 px-3">
-        <a class="qbank-nav-active flex items-center w-full px-4 py-2.5 mb-1 text-[#007a7a] bg-[#e6f2f2] rounded-lg transition-colors font-bold" data-path="home" href="#" onclick="window.goHome();">
-            <i class="fa-solid fa-home text-[16px] w-6 text-center mr-3"></i>
-            <span class="font-sans text-[14px]">Home</span>
+        <a class="qbank-nav-active flex items-center w-full px-4 py-2.5 mb-1 text-[#007a7a] bg-[#e6f2f2] rounded-lg transition-colors font-bold" data-path="home" href="#" onclick="window.openQBank && window.openQBank();">
+            <i class="fa-solid fa-house-user text-[16px] w-6 text-center mr-3"></i>
+            <span class="font-sans text-[14px]">Welcome</span>
         </a>
         <a class="flex items-center w-full px-4 py-2.5 mb-1 text-gray-600 hover:bg-gray-100 hover:text-gray-900 rounded-lg transition-colors font-medium" data-path="banks" href="#" onclick="window.openQBankSelection && window.openQBankSelection();">
             <i class="fa-solid fa-layer-group text-[16px] w-6 text-center mr-3"></i>
@@ -262,10 +373,18 @@
             <i class="fa-solid fa-clock-rotate-left text-[16px] w-6 text-center mr-3"></i>
             <span class="font-sans text-[14px]">Previous tests</span>
         </a>
-        <a class="flex items-center w-full px-4 py-2.5 mb-1 text-gray-600 hover:bg-gray-100 hover:text-gray-900 rounded-lg transition-colors font-medium" data-path="performance" href="#" onclick="window.openPerformance && window.openPerformance();">
-            <i class="fa-solid fa-chart-simple text-[16px] w-6 text-center mr-3"></i>
-            <span class="font-sans text-[14px]">Performance</span>
-        </a>
+        <div class="pf-parent-row">
+            <a class="flex items-center w-full px-4 py-2.5 mb-1 text-gray-600 hover:bg-gray-100 hover:text-gray-900 rounded-lg transition-colors font-medium" data-path="performance" href="#" onclick="window.openPerformance && window.openPerformance();">
+                <i class="fa-solid fa-chart-simple text-[16px] w-6 text-center mr-3"></i>
+                <span class="font-sans text-[14px]">Performance</span>
+            </a>
+            <button id="performance-subnav-toggle" type="button" class="pf-subtoggle" onclick="window.togglePerformanceSubnav && window.togglePerformanceSubnav();" aria-label="Toggle Performance sections" aria-expanded="true" title="Toggle Performance sections"><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
+        </div>
+        <div id="performance-subnav" class="pl-11 mb-1 flex flex-col gap-0.5">
+            <a data-path="perf-overall" href="#" onclick="window.openPerformance && window.openPerformance('overall');" class="pf-nav-sub flex items-center px-3 py-1.5 rounded-md text-[12.5px] text-gray-500 hover:bg-[#e6f3f4] hover:text-[#0e7c86] transition-colors font-medium"><i class="fa-solid fa-circle text-[7px] w-4 text-center mr-2"></i>Overall</a>
+            <a data-path="perf-reports" href="#" onclick="window.openPerformance && window.openPerformance('reports');" class="pf-nav-sub flex items-center px-3 py-1.5 rounded-md text-[12.5px] text-gray-500 hover:bg-[#e6f3f4] hover:text-[#0e7c86] transition-colors font-medium"><i class="fa-solid fa-circle text-[7px] w-4 text-center mr-2"></i>Reports</a>
+            <a data-path="perf-graphs" href="#" onclick="window.openPerformance && window.openPerformance('graphs');" class="pf-nav-sub flex items-center px-3 py-1.5 rounded-md text-[12.5px] text-gray-500 hover:bg-[#e6f3f4] hover:text-[#0e7c86] transition-colors font-medium"><i class="fa-solid fa-circle text-[7px] w-4 text-center mr-2"></i>Graphs</a>
+        </div>
         <a class="flex items-center w-full px-4 py-2.5 mb-1 text-gray-600 hover:bg-gray-100 hover:text-gray-900 rounded-lg transition-colors font-medium" data-path="search" href="#" onclick="window.qbankFocusSearch && window.qbankFocusSearch();">
             <i class="fa-solid fa-magnifying-glass text-[16px] w-6 text-center mr-3"></i>
             <span class="font-sans text-[14px]">Search</span>
@@ -277,6 +396,10 @@
         <a class="flex items-center w-full px-4 py-2.5 mb-1 text-gray-600 hover:bg-gray-100 hover:text-gray-900 rounded-lg transition-colors font-medium" data-path="flashcards" href="#" onclick="window.openFlashcardsExplorer && window.openFlashcardsExplorer();">
             <i class="fa-solid fa-layer-group text-[16px] w-6 text-center mr-3"></i>
             <span class="font-sans text-[14px]">Flashcards</span>
+        </a>
+        <a class="flex items-center w-full px-4 py-2.5 mb-1 text-gray-600 hover:bg-gray-100 hover:text-gray-900 rounded-lg transition-colors font-medium" data-path="library" href="#" onclick="window.openLibraryTab && window.openLibraryTab();">
+            <i class="fa-solid fa-book-open text-[16px] w-6 text-center mr-3"></i>
+            <span class="font-sans text-[14px]">Medical Library</span>
         </a>
     </nav>
 
@@ -311,9 +434,15 @@
         </button>
         
         <!-- Notifications with badge -->
-        <button id="notif-bell" onclick="window.toggleNotifications && window.toggleNotifications()" class="relative text-gray-500 hover:text-[#007a7a] transition-colors text-[16px] w-8 h-8 flex items-center justify-center rounded hover:bg-gray-50">
+        <button id="notif-bell" onclick="window.toggleNotifications && window.toggleNotifications()" class="relative text-gray-500 hover:text-[#007a7a] transition-colors text-[16px] w-8 h-8 flex items-center justify-center rounded hover:bg-gray-50" title="Notifications">
             <i class="fa-regular fa-bell"></i>
             <span id="notif-bell-badge" style="position:absolute;top:6px;right:6px;width:6px;height:6px;background:#ef4444;border-radius:50%;"></span>
+        </button>
+
+        <!-- Support Chat with badge -->
+        <button id="support-btn" onclick="window.toggleSupportPanel && window.toggleSupportPanel()" class="relative text-gray-500 hover:text-[#007a7a] transition-colors text-[15px] w-8 h-8 flex items-center justify-center rounded hover:bg-gray-50" title="Support &amp; Billing Chat" aria-label="Support Chat">
+            <i class="fa-regular fa-life-ring"></i>
+            <span id="support-btn-badge" style="display:none;position:absolute;top:2px;right:1px;min-width:15px;height:15px;padding:0 4px;background:#007a7a;color:#fff;font-size:9.5px;font-weight:800;line-height:15px;text-align:center;border-radius:999px;border:1.5px solid #fff;"></span>
         </button>
         
         <div class="h-5 w-[1px] bg-gray-200 mx-1"></div>
@@ -342,7 +471,7 @@
   </div>
   <div id="resources-view" style="display:none; flex:1; width:100%; padding:24px; overflow-y:auto;"></div>
   <div id="library-view" style="display:none; flex:1; width:100%; padding:24px; overflow-y:auto;"></div>
-  <div id="performance-view" style="display:none; flex:1; width:100%; padding:24px;">
+  <div id="performance-view" class="pf-scope" style="display:none; flex:1; width:100%; padding:24px;">
     <div id="performance-content" class="w-full max-w-[1200px] mx-auto"></div>
   </div>
   <div id="planner-view" style="display:none; flex:1; width:100%; padding:24px;">
@@ -830,6 +959,7 @@
                             </div>
                             <div style="margin-bottom:20px; display:flex; gap:10px;">
                                 <input type="text" id="admin-qbank-create-cover" class="login-input" placeholder="Cover photo URL (modules, e.g. Pediatrics General)" style="flex:1;">
+                                <button type="button" class="btn-dark-pill" style="color:var(--accent-cyan); white-space:nowrap;" onclick="window.adminUploadWebpCover('admin-qbank-create-cover', this)">Upload WebP</button>
                                 <input type="text" id="admin-qbank-create-price" class="login-input" placeholder="Price label (optional, e.g. 30 days)" style="width:180px;">
                             </div>
                             <div style="margin-bottom:20px;">
@@ -1100,7 +1230,7 @@
     <script src="js/cloze.js"></script>
 
     <script src="js/planner.js?v=1"></script>
-    <script src="js/app.js?v=14"></script>
+    <script src="js/app.js?v=17"></script>
 
     <script src="js/srs.js"></script>
     <script src="js/editor.js"></script>
@@ -1114,10 +1244,10 @@
     <script src="js/draw.js"></script>
     <script src="js/flashcards.js?v=2"></script>
     <script src="js/deck-import.js?v=1"></script>
-    <script src="js/welcome.js?v=5"></script>
+    <script src="js/welcome.js?v=7"></script>
     <script src="js/rich-render.js?v=4"></script>
     <script src="js/rich-question-editor.js?v=5"></script>
-    <script src="js/admin.js?v=24"></script>
+    <script src="js/admin.js?v=25"></script>
     <script src="js/quotas.js"></script>
     <script src="js/subscription.js"></script>
     <script src="js/plan-gate.js"></script>
@@ -1130,7 +1260,7 @@
     <script src="js/book-mode.js?v=2"></script>
     <script src="js/study-party.js?v=2"></script>
     <script src="js/qbank-party.js?v=1"></script>
-    <script src="js/qbank.js?v=66"></script>
+    <script src="js/qbank.js?v=70"></script>
     <script src="js/library.js?v=1"></script>
 
     <script src="js/whiteboard.js"></script>

@@ -1,0 +1,165 @@
+/* sidebar-fold.css — collapsible app sidebar + Performance submenu
+   Scoped to #app-wrapper so nothing else in the app is affected. */
+
+:root {
+  --cq-sidebar-w: 288px;
+  --cq-sidebar-fold-w: 76px;
+}
+
+/* ------------------------------------------------------------ fold control */
+.sidebar-fold-btn {
+  position: absolute;
+  top: 14px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(0, 122, 122, 0.2);
+  border-radius: 8px;
+  background: rgba(14, 124, 134, 0.06);
+  color: #0e7c86;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 2;
+  transition: background 0.2s, color 0.2s, border-color 0.2s, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sidebar-fold-btn:hover {
+  background: #0e7c86;
+  border-color: #0e7c86;
+  color: #fff;
+}
+.sidebar-fold-btn:focus-visible {
+  outline: 2px solid rgba(14, 124, 134, 0.45);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------- performance submenu */
+.pf-parent-row {
+  display: flex;
+  align-items: center;
+}
+.pf-parent-row > a[href] {
+  flex: 1;
+  min-width: 0;
+}
+.pf-subtoggle {
+  flex: 0 0 auto;
+  width: 27px;
+  height: 27px;
+  margin-left: 2px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #7b8b95;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+}
+.pf-subtoggle:hover {
+  background: rgba(14, 124, 134, 0.1);
+  color: #0e7c86;
+}
+.pf-subtoggle i {
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+body.pf-subnav-collapsed .pf-subtoggle i {
+  transform: rotate(-90deg);
+}
+#performance-subnav {
+  overflow: hidden;
+  max-height: 240px;
+  opacity: 1;
+  transition: max-height 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, margin 0.3s ease;
+}
+body.pf-subnav-collapsed #performance-subnav {
+  max-height: 0 !important;
+  opacity: 0;
+  margin-bottom: 0 !important;
+  pointer-events: none;
+}
+#performance-subnav a i {
+  width: 12px !important;
+  font-size: 7px !important;
+}
+
+/* ----------------------------------------------------------- layout motion */
+#app-wrapper > div.pl-72 {
+  transition: padding-left 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#app-wrapper > div.pl-72 > header {
+  transition: left 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#app-wrapper > aside {
+  transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ------------------------------------------------------------- folded rail */
+body.qbank-nav-folded #app-wrapper > aside > div:first-child {
+  padding: 14px 0 12px !important;
+}
+body.qbank-nav-folded #app-wrapper > aside > div:first-child img,
+body.qbank-nav-folded #app-wrapper > aside > div:first-child h1,
+body.qbank-nav-folded #app-wrapper > aside > div:first-child h2 {
+  display: none;
+}
+body.qbank-nav-folded .sidebar-fold-btn {
+  top: 50%;
+  right: 50%;
+  transform: translate(50%, -50%);
+}
+body.qbank-nav-folded #app-wrapper > aside nav {
+  padding-left: 10px !important;
+  padding-right: 10px !important;
+}
+body.qbank-nav-folded #app-wrapper > aside nav a,
+body.qbank-nav-folded #app-wrapper > aside #admin-panel-btn {
+  justify-content: center !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+body.qbank-nav-folded #app-wrapper > aside nav a > span,
+body.qbank-nav-folded #app-wrapper > aside #admin-panel-btn > span {
+  display: none !important;
+}
+body.qbank-nav-folded #app-wrapper > aside nav a i,
+body.qbank-nav-folded #app-wrapper > aside #admin-panel-btn i {
+  margin-right: 0 !important;
+}
+body.qbank-nav-folded #app-wrapper > aside #performance-subnav,
+body.qbank-nav-folded #app-wrapper > aside .pf-subtoggle {
+  display: none !important;
+}
+body.qbank-nav-folded #app-wrapper > aside nav a.qbank-nav-active::before {
+  left: -10px !important;
+}
+
+/* --------------------------------------------------------- desktop widths */
+@media (min-width: 1025px) {
+  #app-wrapper > aside { width: var(--cq-sidebar-w); }
+  #app-wrapper > div.pl-72 { padding-left: var(--cq-sidebar-w); }
+  #app-wrapper > div.pl-72 > header { left: var(--cq-sidebar-w); }
+
+  body.qbank-nav-folded #app-wrapper > aside { width: var(--cq-sidebar-fold-w); }
+  body.qbank-nav-folded #app-wrapper > div.pl-72 { padding-left: var(--cq-sidebar-fold-w); }
+  body.qbank-nav-folded #app-wrapper > div.pl-72 > header { left: var(--cq-sidebar-fold-w); }
+}
+
+@media (max-width: 1024px) {
+  .sidebar-fold-btn { display: none; }
+}
+
+/* ---------------------------------------------------- browsing / storefront */
+/* While the bank card browser is shown, the workspace shell stays out of the
+   way: no sidebar, full-width content and top bar. Choosing a bank clears this
+   and reveals the normal Welcome workspace. */
+body.cq-browsing-mode #app-wrapper > aside { display: none !important; }
+body.cq-browsing-mode #app-wrapper > div.pl-72 { padding-left: 0 !important; }
+body.cq-browsing-mode #app-wrapper > div.pl-72 > header { left: 0 !important; }
+body.cq-browsing-mode #qbank-nav-btn { display: none !important; }
+body.cq-browsing-mode #qbank-nav-overlay { display: none !important; }
+body.cq-browsing-mode #app-wrapper > div.pl-72 > header .qbank-nav-btn { display: none !important; }

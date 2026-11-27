@@ -132,6 +132,7 @@
 
   // Core check: show once per user, then never again.
   window.maybeShowTelegramInvite = async function (user, retry) {
+    if (window.__maintenanceGateBlocked) return false;
     retry = retry || 0;
     var uid = uidOf(user);
     if (!uid) return false;

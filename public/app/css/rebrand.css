@@ -1558,3 +1558,132 @@ body.dark-exam .usmle-question-area .usmle-flag-btn, html.dark .usmle-question-a
     transform: translateY(6em);
   }
 }
+
+/* ================================================================
+   SUPPORT CHAT PANEL — CuraQ Clinical Teal theme
+   ================================================================ */
+.support-panel {
+  background: #ffffff !important;
+  color: var(--text-primary, #0a3d4a) !important;
+  border: 1px solid #dbe3e7 !important;
+  border-radius: 16px !important;
+  box-shadow: 0 22px 54px -16px rgba(10, 61, 74, 0.24) !important;
+  backdrop-filter: none !important;
+  font-family: 'Figtree', 'Inter', system-ui, -apple-system, sans-serif !important;
+}
+.support-head {
+  padding: 14px 16px !important;
+  background: #f8fbfb !important;
+  border-bottom: 1px solid #e4eaee !important;
+}
+.support-title {
+  color: #0a3d4a !important;
+  font-family: 'Outfit', 'Figtree', sans-serif !important;
+  font-weight: 800 !important;
+  font-size: 0.98rem !important;
+}
+.support-title svg, .support-title i { color: #007a7a !important; }
+.support-close {
+  color: #6b7f88 !important;
+  border-radius: 8px !important;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.support-close:hover {
+  color: #c0392b !important;
+  background: #fbeae7 !important;
+}
+.support-toolbar {
+  padding: 11px 16px !important;
+  background: #ffffff !important;
+  border-bottom: 1px solid #e4eaee !important;
+}
+.support-new-btn,
+.support-send {
+  background: #007a7a !important;
+  background-image: none !important;
+  color: #ffffff !important;
+  border-radius: 10px !important;
+  font-weight: 700 !important;
+  transition: background 0.15s ease;
+}
+.support-new-btn:hover,
+.support-send:hover:not(:disabled) {
+  background: #006666 !important;
+}
+.support-list { background: #ffffff !important; }
+.support-row {
+  padding: 13px 16px !important;
+  border-bottom: 1px solid #eef2f5 !important;
+}
+.support-row:hover { background: #f4f8f9 !important; }
+.support-row.is-unread {
+  background: #e6f2f2 !important;
+  box-shadow: inset 3px 0 0 #007a7a;
+}
+.support-row-subject {
+  color: #0a3d4a !important;
+  font-weight: 700 !important;
+  font-size: 0.88rem !important;
+}
+.support-row-meta { color: #6b7f88 !important; font-size: 0.72rem !important; margin-top: 3px !important; }
+.support-row-preview { color: #334e59 !important; font-size: 0.79rem !important; margin-top: 5px !important; }
+.support-status.is-open {
+  background: #e6f2f2 !important;
+  color: #007a7a !important;
+  border-radius: 999px !important;
+}
+.support-status.is-resolved {
+  background: #e8f4ee !important;
+  color: #0f8a5f !important;
+  border-radius: 999px !important;
+}
+.support-empty, .support-loading { color: #6b7f88 !important; }
+.support-empty svg, .support-empty i { color: #007a7a !important; opacity: 0.65; }
+.support-back { color: #007a7a !important; font-weight: 700 !important; }
+.support-label { color: #334e59 !important; }
+.support-input {
+  background: #ffffff !important;
+  border: 1px solid #dbe3e7 !important;
+  color: #0a3d4a !important;
+  border-radius: 10px !important;
+}
+.support-input:focus {
+  outline: none !important;
+  border-color: #007a7a !important;
+  box-shadow: 0 0 0 3px rgba(0, 122, 122, 0.14) !important;
+}
+.support-thread-subject { color: #0a3d4a !important; font-weight: 800 !important; }
+.support-thread-scroll {
+  background: #f4f6f8 !important;
+  border: 1px solid #e4eaee !important;
+  border-radius: 12px !important;
+  padding: 12px !important;
+}
+.support-msg {
+  border-radius: 12px !important;
+  padding: 10px 12px !important;
+}
+.support-msg.is-user {
+  align-self: flex-end !important;
+  background: #e6f2f2 !important;
+  background-image: none !important;
+  border: 1px solid #b7dfe2 !important;
+}
+.support-msg.is-admin {
+  align-self: flex-start !important;
+  background: #ffffff !important;
+  background-image: none !important;
+  border: 1px solid #dbe3e7 !important;
+}
+.support-msg-meta { color: #6b7f88 !important; }
+.support-msg-meta strong { color: #0a3d4a !important; }
+.support-msg-text { color: #0a3d4a !important; line-height: 1.48 !important; }
+.support-error {
+  color: #c0392b !important;
+  background: #fbeae7 !important;
+  border-color: #f5c6bf !important;
+}
